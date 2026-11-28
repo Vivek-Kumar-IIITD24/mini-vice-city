@@ -11,6 +11,10 @@ import {
   MAX_VEHICLE_CONDITION,
   normalizeVehicleCondition,
 } from '../vehicles/vehicleCondition';
+import {
+  createStockUpgrades,
+  normalizeAllVehicleUpgrades,
+} from '../vehicles/vehicleUpgrades';
 
 export const SAVE_STORAGE_KEY = 'mini_vice_city_save_v1';
 export const SAVE_VERSION = 1;
@@ -49,6 +53,7 @@ export function createDefaultSaveData(): SaveData {
     },
     settings: createDefaultSettings(),
     vehicleConditions: { veloce_gt: MAX_VEHICLE_CONDITION },
+    vehicleUpgrades: { veloce_gt: createStockUpgrades() },
     savedAt: Date.now(),
   };
 }
@@ -165,6 +170,11 @@ export function sanitizeSaveData(raw: unknown): SaveData | null {
     }
   }
 
+  const vehicleUpgrades = normalizeAllVehicleUpgrades(
+    obj.vehicleUpgrades,
+    unlockedVehicleIds,
+  );
+
   return {
     version: SAVE_VERSION,
     money: Math.max(0, Math.round(obj.money)),
@@ -194,6 +204,7 @@ export function sanitizeSaveData(raw: unknown): SaveData | null {
     },
     settings,
     vehicleConditions,
+    vehicleUpgrades,
     savedAt: typeof obj.savedAt === 'number' ? obj.savedAt : Date.now(),
   };
 }

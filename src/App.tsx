@@ -55,6 +55,7 @@ const INITIAL_HUD: HudSnapshot = {
   completedMissionIds: [],
   unlockedVehicleIds: ['veloce_gt'],
   vehicleConditions: { veloce_gt: 100 },
+  vehicleUpgrades: { veloce_gt: { engine: 0, handling: 0, brakes: 0 } },
   activeMissionId: 'the_first_ride',
   gameOverSummary: null,
   pointerLocked: false,
@@ -280,6 +281,12 @@ export default function App() {
           }
           onRepairVehicle={(specId) =>
             engineRef.current?.repairVehicle(specId) ?? {
+              ok: false,
+              message: 'Unavailable',
+            }
+          }
+          onPurchaseUpgrade={(specId, category) =>
+            engineRef.current?.purchaseVehicleUpgrade(specId, category) ?? {
               ok: false,
               message: 'Unavailable',
             }

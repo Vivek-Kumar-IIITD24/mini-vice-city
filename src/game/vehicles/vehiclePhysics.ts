@@ -1,4 +1,4 @@
-import { ColliderBox, VehicleSpec } from '../types';
+import { ColliderBox, VehicleSpec, VehicleUpgradeLevels } from '../types';
 import { clamp, clampToPlayableIsland, resolveCircleVsBoxes } from '../core/math';
 import {
   COLLISION_MASK,
@@ -7,6 +7,7 @@ import {
   clampWorldPlayablePosition,
 } from '../world/worldCollision';
 import { getVehiclePerformanceModifiers } from './vehicleCondition';
+import { getVehicleUpgradeModifiers } from './vehicleUpgrades';
 
 export interface VehicleBodyState {
   x: number;
@@ -31,6 +32,7 @@ export interface StepVehiclePhysicsOptions {
   externalVehicles?: readonly ExternalVehicleFootprint[];
   selfVehicleId?: string;
   condition?: number; // 0..100 (defaults to 100)
+  upgrades?: Partial<VehicleUpgradeLevels>; // defaults to Stock (0/0/0)
 }
 
 export interface VehicleControlInput {
@@ -77,10 +79,13 @@ export function stepVehiclePhysics(
 ): VehicleBodyState {
   const safeDt = Math.min(dt, 0.05);
   const perf = getVehiclePerformanceModifiers(options?.condition ?? 100);
-  const effectiveMaxSpeed = spec.maxSpeed * perf.maxSpeedScale;
+  const upg = getVehicleUpgradeModifiers(options?.upgrades);
+  const effectiveMaxSpeed = spec.maxSpeed * upg.maxSpeedScale * perf.maxSpeedScale;
   const effectiveReverseSpeed = spec.reverseSpeed * perf.reverseSpeedScale;
-  const effectiveAccel = spec.acceleration * perf.accelScale;
-  const effectiveTurnRate = spec.turnRate * perf.turnScale;
+  const effectiveAccel = spec.acceleration * upg.accelScale * perf.accelScale;
+  const effectiveReverseAccel = spec.acceleration * perf.accelScale;
+  const effectiveBraking = spec.braking * upg.brakingScale;
+  const effectiveTurnRate = spec.turnRate * upg.turnScale * perf.turnScale;
 
   const fx = -Math.sin(state.heading);
   const fz = -Math.cos(state.heading);
@@ -96,7 +101,7 @@ export function stepVehiclePhysics(
 
   if (input.handbrake) {
     braking = true;
-    const hbDecel = spec.braking * 0.85 * (1 - wetRoadFactor * 0.25);
+    const hbDecel = effectiveBraking * 0.85 * (1 - wetRoadFactor * 0.25);
     if (Math.abs(forwardVel) <= hbDecel * safeDt) {
       forwardVel = 0;
     } else {
@@ -108,8 +113,8 @@ export function stepVehiclePhysics(
       if (forwardVel < -0.5) {
         // Braking from reverse
         braking = true;
-        forwardVel += spec.braking * input.throttle * safeDt;
-        accelApplied = spec.braking * input.throttle;
+        forwardVel += effectiveBraking * input.throttle * safeDt;
+        accelApplied = effectiveBraking * input.throttle;
       } else {
         // Forward acceleration with realistic top-end taper
         const speedRatio = clamp(forwardVel / Math.max(1, effectiveMaxSpeed), 0, 1);
@@ -123,12 +128,12 @@ export function stepVehiclePhysics(
     if (input.brake > 0) {
       if (forwardVel > 0.6) {
         braking = true;
-        const deltaV = spec.braking * input.brake * safeDt;
+        const deltaV = effectiveBraking * input.brake * safeDt;
         forwardVel = Math.max(0, forwardVel - deltaV);
         accelApplied = -deltaV / Math.max(safeDt, 0.001);
       } else {
         reversing = true;
-        const deltaV = effectiveAccel * 0.65 * input.brake * safeDt;
+        const deltaV = effectiveReverseAccel * 0.65 * input.brake * safeDt;
         forwardVel = Math.max(-effectiveReverseSpeed, forwardVel - deltaV);
         accelApplied = -deltaV / Math.max(safeDt, 0.001);
       }
@@ -166,9 +171,10 @@ export function stepVehiclePhysics(
 
   const nextHeading = state.heading + yawRate * safeDt;
 
-  // Lateral grip damping (drifts nicely on handbrake or wet roads)
+  // Lateral grip damping (handling upgrade sharpens normal cornering while preserving handbrake drifting)
   const baseGrip = input.handbrake ? spec.driftGrip : spec.grip;
-  const effectiveGrip = baseGrip * perf.gripScale * (1 - wetRoadFactor * 0.28);
+  const upgradeGripScale = input.handbrake ? 1.0 : upg.gripScale;
+  const effectiveGrip = baseGrip * upgradeGripScale * perf.gripScale * (1 - wetRoadFactor * 0.28);
   lateralVel *= Math.exp(-effectiveGrip * safeDt);
 
   // Reconstruct world velocity from updated heading

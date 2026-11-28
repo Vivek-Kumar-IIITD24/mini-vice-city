@@ -12,6 +12,8 @@ import {
   SaveData,
   TimePreset,
   VehicleSpec,
+  VehicleUpgradeCategory,
+  VehicleUpgradeLevels,
   WeatherType,
 } from '../types';
 import {
@@ -60,6 +62,13 @@ import {
   normalizeVehicleCondition,
   repairOwnedVehicle,
 } from '../vehicles/vehicleCondition';
+import {
+  cloneVehicleUpgradesMap,
+  createStockUpgrades,
+  getVehicleUpgradeModifiers,
+  normalizeVehicleUpgrades,
+  purchaseVehicleUpgrade as applyVehicleUpgradePurchase,
+} from '../vehicles/vehicleUpgrades';
 import { PlayerController } from '../player/playerController';
 import { CameraRig } from '../camera/cameraRig';
 import { TrafficSystem } from '../traffic/trafficSystem';
@@ -444,6 +453,10 @@ export class GameEngine {
     );
   }
 
+  private getVehicleUpgrades(specId: string): VehicleUpgradeLevels {
+    return normalizeVehicleUpgrades(this.saveData.vehicleUpgrades[specId]);
+  }
+
   private applyImpactDamageToVehicle(veh: DrivableVehicleEntity, impactSpeed: number): void {
     const currentCondition = this.getVehicleCondition(veh.spec.id);
     const dmgRes = applyVehicleCrashDamage({
@@ -603,6 +616,7 @@ export class GameEngine {
       this.saveData.money -= spec.price;
       this.saveData.unlockedVehicleIds.push(specId);
       this.setVehicleCondition(specId, MAX_VEHICLE_CONDITION);
+      this.saveData.vehicleUpgrades[specId] = createStockUpgrades();
       this.sound.playCheckpoint();
     } else {
       this.sound.playUiClick();
@@ -682,6 +696,42 @@ export class GameEngine {
     this.persistNow();
     this.pushNotification('VEHICLE REPAIRED', `${spec.name} restored to 100%`, 'emerald');
     return { ok: true, message: `${spec.name} ${result.message}` };
+  }
+
+  public purchaseVehicleUpgrade(
+    specId: string,
+    category: VehicleUpgradeCategory,
+  ): { ok: boolean; message: string } {
+    if (this.gameState !== GameState.Paused) {
+      return { ok: false, message: 'Open Garage while paused to install upgrades' };
+    }
+    const spec = VEHICLE_CATALOG[specId];
+    if (!spec) {
+      return { ok: false, message: 'Vehicle not found' };
+    }
+    this.sound.unlock();
+
+    const result = applyVehicleUpgradePurchase({
+      specId,
+      category,
+      unlockedVehicleIds: this.saveData.unlockedVehicleIds,
+      vehicleUpgrades: this.saveData.vehicleUpgrades,
+      money: this.saveData.money,
+      catalog: VEHICLE_CATALOG,
+    });
+
+    if (!result.ok) {
+      this.sound.playUiClick();
+      this.emitHudSnapshot();
+      return { ok: false, message: result.message };
+    }
+
+    this.saveData.money = result.nextMoney;
+    this.saveData.vehicleUpgrades = result.nextVehicleUpgrades;
+    this.sound.playCheckpoint();
+    this.persistNow();
+    this.pushNotification('GARAGE UPGRADE', `${spec.name} — ${result.message}`, 'emerald');
+    return { ok: true, message: `${spec.name}: ${result.message}` };
   }
 
   public triggerTestPolicePursuit(): void {
@@ -1149,6 +1199,7 @@ export class GameEngine {
       const prevZ = v.body.z;
       const prevSpeed = Math.abs(v.body.speed);
       const activeCondition = this.getVehicleCondition(v.spec.id);
+      const activeUpgrades = this.getVehicleUpgrades(v.spec.id);
       v.body = stepVehiclePhysics(
         v.body,
         v.spec,
@@ -1161,6 +1212,7 @@ export class GameEngine {
           externalVehicles: allFootprints,
           selfVehicleId: v.instanceId,
           condition: activeCondition,
+          upgrades: activeUpgrades,
         },
       );
 
@@ -1295,6 +1347,7 @@ export class GameEngine {
             externalVehicles: allFootprints,
             selfVehicleId: v.instanceId,
             condition: this.getVehicleCondition(v.spec.id),
+            upgrades: this.getVehicleUpgrades(v.spec.id),
           },
         );
       }
@@ -1438,7 +1491,10 @@ export class GameEngine {
     this.markers.update(dt);
 
     // Continuous procedural audio
-    const maxSpd = this.activeVehicle ? this.activeVehicle.spec.maxSpeed : 35;
+    const maxSpd = this.activeVehicle
+      ? this.activeVehicle.spec.maxSpeed *
+        getVehicleUpgradeModifiers(this.getVehicleUpgrades(this.activeVehicle.spec.id)).maxSpeedScale
+      : 35;
     this.sound.updateContinuous({
       dt,
       inVehicle: this.activeVehicle !== null,
@@ -1552,6 +1608,12 @@ export class GameEngine {
     let unlockedName: string | undefined;
     if (def.unlockVehicleId && !this.saveData.unlockedVehicleIds.includes(def.unlockVehicleId)) {
       this.saveData.unlockedVehicleIds.push(def.unlockVehicleId);
+      if (this.saveData.vehicleConditions[def.unlockVehicleId] === undefined) {
+        this.saveData.vehicleConditions[def.unlockVehicleId] = MAX_VEHICLE_CONDITION;
+      }
+      if (!this.saveData.vehicleUpgrades[def.unlockVehicleId]) {
+        this.saveData.vehicleUpgrades[def.unlockVehicleId] = createStockUpgrades();
+      }
       unlockedName = VEHICLE_CATALOG[def.unlockVehicleId]?.name;
     }
 
@@ -1719,6 +1781,7 @@ export class GameEngine {
       completedMissionIds: [...this.saveData.completedMissionIds],
       unlockedVehicleIds: [...this.saveData.unlockedVehicleIds],
       vehicleConditions: { ...this.saveData.vehicleConditions },
+      vehicleUpgrades: cloneVehicleUpgradesMap(this.saveData.vehicleUpgrades),
       activeMissionId: this.missionProgress.missionId,
       gameOverSummary: this.gameOverSummary,
       pointerLocked: this.input.isPointerLocked(),

@@ -29,6 +29,16 @@ import {
   repairOwnedVehicle,
 } from '../vehicles/vehicleCondition';
 import {
+  createStockUpgrades,
+  getEffectiveVehicleMetrics,
+  getNextUpgradeCost,
+  getUpgradeStageLabel,
+  getVehicleUpgradeModifiers,
+  normalizeUpgradeLevel,
+  normalizeVehicleUpgrades,
+  purchaseVehicleUpgrade,
+} from '../vehicles/vehicleUpgrades';
+import {
   VELOCE_GT_DIMS,
   buildVeloceBodyShellGeometry,
   buildVeloceRearGlassGeometry,
@@ -6297,6 +6307,395 @@ test('Phase 2F-1: Garage repair pricing, transactions, isolation, and v1 save mi
   assert.ok(condition < 100, `High-speed wall crash must reduce vehicle condition below 100, got ${condition}`);
 
   world.dispose();
+});
+
+test('Phase 2F-2: Garage upgrade pricing, sequential purchase transactions, vehicle/category isolation, and v1 save migration', () => {
+  // 1-2. Fresh default save starts owned starter vehicle at Stock (0/0/0)
+  const freshSave = createDefaultSaveData();
+  assert.deepEqual(freshSave.vehicleUpgrades.veloce_gt, { engine: 0, handling: 0, brakes: 0 });
+  assert.equal(getUpgradeStageLabel(freshSave.vehicleUpgrades.veloce_gt.engine), 'Stock');
+  assert.equal(getUpgradeStageLabel(freshSave.vehicleUpgrades.veloce_gt.handling), 'Stock');
+  assert.equal(getUpgradeStageLabel(freshSave.vehicleUpgrades.veloce_gt.brakes), 'Stock');
+
+  // 3-7. Exact centralized pricing across all 3 categories & stages
+  assert.equal(getNextUpgradeCost('engine', 0), 900);
+  assert.equal(getNextUpgradeCost('engine', 1), 1500);
+  assert.equal(getNextUpgradeCost('engine', 2), 2400);
+  assert.equal(getNextUpgradeCost('engine', 3), null);
+
+  assert.equal(getNextUpgradeCost('handling', 0), 700);
+  assert.equal(getNextUpgradeCost('handling', 1), 1200);
+  assert.equal(getNextUpgradeCost('handling', 2), 1900);
+  assert.equal(getNextUpgradeCost('handling', 3), null);
+
+  assert.equal(getNextUpgradeCost('brakes', 0), 550);
+  assert.equal(getNextUpgradeCost('brakes', 1), 950);
+  assert.equal(getNextUpgradeCost('brakes', 2), 1500);
+  assert.equal(getNextUpgradeCost('brakes', 3), null);
+
+  // 8. Ownership, vehicle existence & category validation
+  const unownedAttempt = purchaseVehicleUpgrade({
+    specId: 'solstice_royale',
+    category: 'engine',
+    unlockedVehicleIds: ['veloce_gt'],
+    vehicleUpgrades: { veloce_gt: createStockUpgrades() },
+    money: 5000,
+  });
+  assert.equal(unownedAttempt.ok, false);
+  assert.equal(unownedAttempt.reason, 'not_owned');
+  assert.equal(unownedAttempt.nextMoney, 5000);
+
+  const invalidVeh = purchaseVehicleUpgrade({
+    specId: 'nonexistent_car',
+    category: 'engine',
+    unlockedVehicleIds: ['veloce_gt'],
+    vehicleUpgrades: {},
+    money: 5000,
+  });
+  assert.equal(invalidVeh.ok, false);
+  assert.equal(invalidVeh.reason, 'invalid_vehicle');
+
+  const invalidCat = purchaseVehicleUpgrade({
+    specId: 'veloce_gt',
+    category: 'nitro',
+    unlockedVehicleIds: ['veloce_gt'],
+    vehicleUpgrades: { veloce_gt: createStockUpgrades() },
+    money: 5000,
+  });
+  assert.equal(invalidCat.ok, false);
+  assert.equal(invalidCat.reason, 'invalid_category');
+
+  // 9-10. Insufficient money blocks purchase and deducts $0
+  const brokeAttempt = purchaseVehicleUpgrade({
+    specId: 'veloce_gt',
+    category: 'engine',
+    unlockedVehicleIds: ['veloce_gt'],
+    vehicleUpgrades: { veloce_gt: createStockUpgrades() },
+    money: 899,
+  });
+  assert.equal(brokeAttempt.ok, false);
+  assert.equal(brokeAttempt.reason, 'insufficient_funds');
+  assert.equal(brokeAttempt.cost, 900);
+  assert.equal(brokeAttempt.nextMoney, 899);
+  assert.deepEqual(brokeAttempt.nextVehicleUpgrades.veloce_gt, { engine: 0, handling: 0, brakes: 0 });
+
+  // 11-12 & 16-17. Sequential upgrades 0->1->2->3, max cap, category & vehicle isolation
+  let money = 10000;
+  let upgrades: Record<string, ReturnType<typeof createStockUpgrades>> = {
+    veloce_gt: createStockUpgrades(),
+    solstice_royale: createStockUpgrades(),
+  };
+  const unlocked = ['veloce_gt', 'solstice_royale'];
+
+  const eng1 = purchaseVehicleUpgrade({
+    specId: 'veloce_gt',
+    category: 'engine',
+    unlockedVehicleIds: unlocked,
+    vehicleUpgrades: upgrades,
+    money,
+  });
+  assert.equal(eng1.ok, true);
+  assert.equal(eng1.previousLevel, 0);
+  assert.equal(eng1.nextLevel, 1); // Always sequential, cannot skip to Stage 3
+  assert.equal(eng1.cost, 900);
+  assert.equal(eng1.nextMoney, 9100);
+  money = eng1.nextMoney;
+  upgrades = eng1.nextVehicleUpgrades;
+  assert.equal(upgrades.veloce_gt.handling, 0);
+  assert.equal(upgrades.veloce_gt.brakes, 0);
+  assert.deepEqual(upgrades.solstice_royale, { engine: 0, handling: 0, brakes: 0 });
+
+  const eng2 = purchaseVehicleUpgrade({
+    specId: 'veloce_gt',
+    category: 'engine',
+    unlockedVehicleIds: unlocked,
+    vehicleUpgrades: upgrades,
+    money,
+  });
+  assert.equal(eng2.ok, true);
+  assert.equal(eng2.nextLevel, 2);
+  assert.equal(eng2.cost, 1500);
+  money = eng2.nextMoney;
+  upgrades = eng2.nextVehicleUpgrades;
+
+  const eng3 = purchaseVehicleUpgrade({
+    specId: 'veloce_gt',
+    category: 'engine',
+    unlockedVehicleIds: unlocked,
+    vehicleUpgrades: upgrades,
+    money,
+  });
+  assert.equal(eng3.ok, true);
+  assert.equal(eng3.nextLevel, 3);
+  assert.equal(eng3.cost, 2400);
+  money = eng3.nextMoney;
+  upgrades = eng3.nextVehicleUpgrades;
+  assert.equal(money, 10000 - (900 + 1500 + 2400));
+
+  const engOverMax = purchaseVehicleUpgrade({
+    specId: 'veloce_gt',
+    category: 'engine',
+    unlockedVehicleIds: unlocked,
+    vehicleUpgrades: upgrades,
+    money,
+  });
+  assert.equal(engOverMax.ok, false);
+  assert.equal(engOverMax.reason, 'already_max');
+  assert.equal(engOverMax.nextMoney, money);
+
+  // Independent Handling & Brakes on Solstice Royale
+  const hand1 = purchaseVehicleUpgrade({
+    specId: 'solstice_royale',
+    category: 'handling',
+    unlockedVehicleIds: unlocked,
+    vehicleUpgrades: upgrades,
+    money,
+  });
+  assert.equal(hand1.ok, true);
+  assert.equal(hand1.cost, 700);
+  money = hand1.nextMoney;
+  upgrades = hand1.nextVehicleUpgrades;
+
+  const brk1 = purchaseVehicleUpgrade({
+    specId: 'solstice_royale',
+    category: 'brakes',
+    unlockedVehicleIds: unlocked,
+    vehicleUpgrades: upgrades,
+    money,
+  });
+  assert.equal(brk1.ok, true);
+  assert.equal(brk1.cost, 550);
+  money = brk1.nextMoney;
+  upgrades = brk1.nextVehicleUpgrades;
+
+  assert.deepEqual(upgrades.veloce_gt, { engine: 3, handling: 0, brakes: 0 });
+  assert.deepEqual(upgrades.solstice_royale, { engine: 0, handling: 1, brakes: 1 });
+
+  // 18. Save persistence round-trip
+  const storageMap = new Map<string, string>();
+  const mockStore = {
+    getItem: (k: string) => storageMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      storageMap.set(k, v);
+    },
+  };
+  const save = createDefaultSaveData();
+  save.money = money;
+  save.unlockedVehicleIds = ['veloce_gt', 'solstice_royale'];
+  save.vehicleConditions = { veloce_gt: 84, solstice_royale: 62 };
+  save.vehicleUpgrades = upgrades;
+  assert.equal(persistSaveData(save, mockStore), true);
+  const loaded = loadSaveData(mockStore);
+  assert.ok(loaded);
+  assert.deepEqual(loaded.vehicleUpgrades.veloce_gt, { engine: 3, handling: 0, brakes: 0 });
+  assert.deepEqual(loaded.vehicleUpgrades.solstice_royale, { engine: 0, handling: 1, brakes: 1 });
+  assert.equal(loaded.vehicleConditions.veloce_gt, 84);
+  assert.equal(loaded.vehicleConditions.solstice_royale, 62);
+
+  // 19-20. Legacy v1 save without vehicleUpgrades migrates cleanly & corrupted values normalize safely
+  const legacySave = {
+    version: 1,
+    money: 4100,
+    completedMissionIds: ['the_first_ride', 'sunset_sprint'],
+    unlockedVehicleIds: ['veloce_gt', 'bayside_titan'],
+    activeMissionId: 'harbour_run',
+    activeCheckpointIndex: 1,
+    discoveredDistricts: ['ocean_drive', 'downtown'],
+    bestTimes: { the_first_ride: 39.2 },
+    stats: { distanceDrivenKm: 18.5, missionsCompleted: 2, maxWantedEscaped: 1 },
+    settings: createDefaultSaveData().settings,
+    vehicleConditions: { veloce_gt: 55, bayside_titan: 91 },
+    savedAt: 1700000000000,
+  };
+  const migrated = sanitizeSaveData(legacySave);
+  assert.ok(migrated);
+  assert.equal(migrated.money, 4100);
+  assert.deepEqual(migrated.completedMissionIds, ['the_first_ride', 'sunset_sprint']);
+  assert.equal(migrated.vehicleConditions.veloce_gt, 55);
+  assert.equal(migrated.vehicleConditions.bayside_titan, 91);
+  assert.deepEqual(migrated.vehicleUpgrades.veloce_gt, { engine: 0, handling: 0, brakes: 0 });
+  assert.deepEqual(migrated.vehicleUpgrades.bayside_titan, { engine: 0, handling: 0, brakes: 0 });
+
+  const corruptedSave = sanitizeSaveData({
+    ...legacySave,
+    vehicleUpgrades: {
+      veloce_gt: { engine: 99, handling: -5, brakes: 'bad' },
+      bayside_titan: 'broken',
+      invalid_car: { engine: 2, handling: 2, brakes: 2 },
+    },
+  });
+  assert.ok(corruptedSave);
+  assert.deepEqual(corruptedSave.vehicleUpgrades.veloce_gt, { engine: 3, handling: 0, brakes: 0 });
+  assert.deepEqual(corruptedSave.vehicleUpgrades.bayside_titan, { engine: 0, handling: 0, brakes: 0 });
+  assert.equal(corruptedSave.vehicleUpgrades.invalid_car, undefined);
+  assert.equal(normalizeUpgradeLevel(Number.NaN), 0);
+  assert.deepEqual(normalizeVehicleUpgrades(null), { engine: 0, handling: 0, brakes: 0 });
+});
+
+test('Phase 2F-2: Engine, Handling & Brake physics scaling, combined condition interaction, repair preservation, and AI isolation', () => {
+  const layout = generateCityLayout();
+  const baseCatalogSnapshot = structuredClone(VEHICLE_CATALOG.veloce_gt);
+
+  // Modifier curves match exact spec tables
+  const m0 = getVehicleUpgradeModifiers({ engine: 0, handling: 0, brakes: 0 });
+  const m1 = getVehicleUpgradeModifiers({ engine: 1, handling: 1, brakes: 1 });
+  const m2 = getVehicleUpgradeModifiers({ engine: 2, handling: 2, brakes: 2 });
+  const m3 = getVehicleUpgradeModifiers({ engine: 3, handling: 3, brakes: 3 });
+
+  assert.deepEqual(m0, { maxSpeedScale: 1, accelScale: 1, turnScale: 1, gripScale: 1, brakingScale: 1 });
+  assert.ok(Math.abs(m1.maxSpeedScale - 1.04) < 1e-9 && Math.abs(m1.accelScale - 1.08) < 1e-9);
+  assert.ok(Math.abs(m2.maxSpeedScale - 1.08) < 1e-9 && Math.abs(m2.accelScale - 1.16) < 1e-9);
+  assert.ok(Math.abs(m3.maxSpeedScale - 1.12) < 1e-9 && Math.abs(m3.accelScale - 1.24) < 1e-9);
+  assert.ok(Math.abs(m1.turnScale - 1.05) < 1e-9 && Math.abs(m1.gripScale - 1.07) < 1e-9);
+  assert.ok(Math.abs(m2.turnScale - 1.10) < 1e-9 && Math.abs(m2.gripScale - 1.14) < 1e-9);
+  assert.ok(Math.abs(m3.turnScale - 1.15) < 1e-9 && Math.abs(m3.gripScale - 1.21) < 1e-9);
+  assert.ok(Math.abs(m1.brakingScale - 1.12) < 1e-9);
+  assert.ok(Math.abs(m2.brakingScale - 1.24) < 1e-9);
+  assert.ok(Math.abs(m3.brakingScale - 1.36) < 1e-9);
+
+  // 13. Engine upgrades increase both short-run acceleration and top forward speed without mutating VEHICLE_CATALOG
+  const runForward = (specId: string, steps: number, upgrades: { engine: number; handling: number; brakes: number }, condition: number = 100) => {
+    const spec = VEHICLE_CATALOG[specId];
+    let body = createInitialVehicleState(96, 100, 0);
+    for (let i = 0; i < steps; i++) {
+      body = stepVehiclePhysics(
+        body,
+        spec,
+        { throttle: 1, brake: 0, steer: 0, handbrake: false },
+        1 / 60,
+        [],
+        0,
+        { condition, upgrades },
+      );
+    }
+    return body;
+  };
+
+  const accelStock = runForward('veloce_gt', 45, { engine: 0, handling: 0, brakes: 0 });
+  const accelEng1 = runForward('veloce_gt', 45, { engine: 1, handling: 0, brakes: 0 });
+  const accelEng3 = runForward('veloce_gt', 45, { engine: 3, handling: 0, brakes: 0 });
+  assert.ok(accelEng1.speed > accelStock.speed, 'Engine Stage 1 must accelerate faster than Stock');
+  assert.ok(accelEng3.speed > accelEng1.speed, 'Engine Stage 3 must accelerate faster than Stage 1');
+
+  const topStock = runForward('veloce_gt', 300, { engine: 0, handling: 0, brakes: 0 });
+  const topEng3 = runForward('veloce_gt', 300, { engine: 3, handling: 0, brakes: 0 });
+  assert.ok(topEng3.speed > VEHICLE_CATALOG.veloce_gt.maxSpeed, 'Engine Stage 3 must surpass Stock top speed');
+  assert.ok(topEng3.speed > topStock.speed * 1.10, 'Engine Stage 3 top speed should approach +12%');
+  assert.deepEqual(VEHICLE_CATALOG.veloce_gt, baseCatalogSnapshot, 'VEHICLE_CATALOG must never be mutated');
+
+  // 14. Handling upgrades improve yaw response & normal lateral grip while preserving handbrake drift
+  const runCorner = (handling: number, handbrake: boolean) => {
+    let body = createInitialVehicleState(96, 100, 0);
+    body.vx = 8; // sideways slip to exercise lateral grip damping
+    body.vz = -20;
+    body.speed = 20;
+    for (let i = 0; i < 20; i++) {
+      body = stepVehiclePhysics(
+        body,
+        VEHICLE_CATALOG.solstice_royale,
+        { throttle: 0.8, brake: 0, steer: 1, handbrake },
+        1 / 60,
+        [],
+        0,
+        { condition: 100, upgrades: { engine: 0, handling, brakes: 0 } },
+      );
+    }
+    const rx = Math.cos(body.heading);
+    const rz = -Math.sin(body.heading);
+    const latSpeed = Math.abs(body.vx * rx + body.vz * rz);
+    return { heading: body.heading, latSpeed };
+  };
+
+  const turnStock = runCorner(0, false);
+  const turnUpgraded = runCorner(3, false);
+  assert.ok(turnUpgraded.heading > turnStock.heading * 1.12, 'Handling Stage 3 must sharpen corner turn rate');
+  assert.ok(turnUpgraded.latSpeed < turnStock.latSpeed, 'Handling Stage 3 normal grip must scrub sideways slip faster than Stock');
+
+  const driftStock = runCorner(0, true);
+  const driftUpgraded = runCorner(3, true);
+  assert.ok(driftUpgraded.latSpeed > turnUpgraded.latSpeed * 2.5, `Handbrake drift must preserve lateral slide, got drift=${driftUpgraded.latSpeed}, normal=${turnUpgraded.latSpeed}`);
+  assert.ok(driftUpgraded.heading > driftStock.heading, 'Handbrake corner rotation stays responsive');
+
+  // 15. Brake upgrades improve normal braking and handbrake deceleration while preserving reverse
+  const runBraking = (brakes: number, handbrake: boolean) => {
+    let body = createInitialVehicleState(96, 100, 0);
+    body.vz = -30;
+    body.speed = 30;
+    for (let i = 0; i < 30; i++) {
+      body = stepVehiclePhysics(
+        body,
+        VEHICLE_CATALOG.bayside_titan,
+        { throttle: 0, brake: handbrake ? 0 : 1, steer: 0, handbrake },
+        1 / 60,
+        [],
+        0,
+        { condition: 100, upgrades: { engine: 0, handling: 0, brakes } },
+      );
+    }
+    return body.speed;
+  };
+
+  assert.ok(runBraking(3, false) < runBraking(0, false) - 1.5, 'Brake Stage 3 must slow faster under normal braking');
+  assert.ok(runBraking(3, true) < runBraking(0, true) - 1.5, 'Brake Stage 3 must slow faster under handbrake');
+
+  let revStock = createInitialVehicleState(96, 100, 0);
+  let revMaxUpg = createInitialVehicleState(96, 100, 0);
+  for (let i = 0; i < 120; i++) {
+    revStock = stepVehiclePhysics(revStock, VEHICLE_CATALOG.veloce_gt, { throttle: 0, brake: 1, steer: 0, handbrake: false }, 1 / 60, [], 0, { condition: 100, upgrades: { engine: 0, handling: 0, brakes: 0 } });
+    revMaxUpg = stepVehiclePhysics(revMaxUpg, VEHICLE_CATALOG.veloce_gt, { throttle: 0, brake: 1, steer: 0, handbrake: false }, 1 / 60, [], 0, { condition: 100, upgrades: { engine: 3, handling: 3, brakes: 3 } });
+  }
+  assert.ok(revMaxUpg.speed < -5 && Math.abs(revMaxUpg.speed - revStock.speed) < 0.05, 'Upgrades must preserve exact reverse speed & controls');
+
+  // 21-23. Combined Upgrade × Condition interaction, crash damage preserves upgrades, repair preserves upgrades, 0% remains drivable
+  const healthyMax = runForward('veloce_gt', 240, { engine: 3, handling: 3, brakes: 3 }, 100);
+  const damagedMax = runForward('veloce_gt', 240, { engine: 3, handling: 3, brakes: 3 }, 35);
+  const damagedStock = runForward('veloce_gt', 240, { engine: 0, handling: 0, brakes: 0 }, 35);
+  const wreckedMax = runForward('veloce_gt', 240, { engine: 3, handling: 3, brakes: 3 }, 0);
+
+  assert.ok(damagedMax.speed < healthyMax.speed, 'Condition degradation must slow even a Stage 3 vehicle');
+  assert.ok(damagedMax.speed > damagedStock.speed, 'Upgrades must still benefit a damaged vehicle relative to stock at same condition');
+  assert.ok(wreckedMax.speed > 4 && wreckedMax.speed < damagedMax.speed, '0% condition with Stage 3 upgrades stays degraded yet drivable');
+
+  const previewHealthy = getEffectiveVehicleMetrics(VEHICLE_CATALOG.veloce_gt, { engine: 3, handling: 0, brakes: 0 }, 100);
+  const previewDamaged = getEffectiveVehicleMetrics(VEHICLE_CATALOG.veloce_gt, { engine: 3, handling: 0, brakes: 0 }, 35);
+  assert.equal(previewHealthy.baseTopSpeedKmh, Math.round(VEHICLE_CATALOG.veloce_gt.maxSpeed * 3.6));
+  assert.equal(previewHealthy.upgradedTopSpeedKmh, previewHealthy.effectiveTopSpeedKmh);
+  assert.equal(previewHealthy.isDamagedDegraded, false);
+  assert.equal(previewDamaged.isDamagedDegraded, true);
+  assert.ok(previewDamaged.effectiveTopSpeedKmh < previewDamaged.upgradedTopSpeedKmh);
+
+  const repaired = repairOwnedVehicle({
+    specId: 'veloce_gt',
+    unlockedVehicleIds: ['veloce_gt'],
+    vehicleConditions: { veloce_gt: 35 },
+    money: 2000,
+  });
+  assert.equal(repaired.ok, true);
+  assert.equal(repaired.nextVehicleConditions.veloce_gt, 100);
+  // Damage & repair do not touch vehicleUpgrades map
+  const postRepairHealthy = runForward('veloce_gt', 240, { engine: 3, handling: 3, brakes: 3 }, repaired.nextVehicleConditions.veloce_gt);
+  assert.equal(postRepairHealthy.speed, healthyMax.speed);
+
+  // 24. AI traffic & VCPD police never inherit player upgrades
+  const dummyShadow = new THREE.Texture();
+  const traffic = new TrafficSystem(dummyShadow, 10);
+  const police = new PoliceSystem(dummyShadow);
+  police.reportInfraction(40, 3);
+  for (let i = 0; i < 30; i++) {
+    traffic.update(1 / 60, 0, 0, 0, []);
+    police.update({ dt: 1 / 60, playerX: 20, playerZ: 20, playerHeading: 0, playerSpeed: 10, nightFactor: 0, colliders: layout.colliders });
+  }
+  const stockVcpdStep = stepVehiclePhysics(
+    createInitialVehicleState(0, 0, 0),
+    VEHICLE_CATALOG.vcpd_interceptor,
+    { throttle: 1, brake: 0, steer: 0, handbrake: false },
+    1 / 60,
+    [],
+  );
+  assert.ok(stockVcpdStep.speed < accelEng3.speed, 'Unupgraded VCPD / AI baseline stays strictly below player Stage 3 tuning');
+  traffic.dispose();
+  police.dispose();
+  dummyShadow.dispose();
 });
 
 

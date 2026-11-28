@@ -1,5 +1,9 @@
 import { useState } from 'react';
-import { GameSettings, HudSnapshot } from '../game/types';
+import {
+  GameSettings,
+  HudSnapshot,
+  VehicleUpgradeCategory,
+} from '../game/types';
 import { MISSIONS } from '../game/missions/missionData';
 import { VEHICLE_CATALOG } from '../game/world/cityData';
 import {
@@ -7,6 +11,16 @@ import {
   describeVehicleCondition,
   normalizeVehicleCondition,
 } from '../game/vehicles/vehicleCondition';
+import {
+  UPGRADE_CATEGORIES,
+  UPGRADE_CATEGORY_LABELS,
+  getEffectiveVehicleMetrics,
+  getNextUpgradeBonusSummary,
+  getNextUpgradeCost,
+  getUpgradeCumulativeSummary,
+  getUpgradeStageLabel,
+  normalizeVehicleUpgrades,
+} from '../game/vehicles/vehicleUpgrades';
 import { SettingsModal } from './SettingsModal';
 
 interface PauseMenuProps {
@@ -19,6 +33,10 @@ interface PauseMenuProps {
   onStartMission: (id: string) => void;
   onPurchaseOrSummon: (specId: string) => { ok: boolean; message: string };
   onRepairVehicle: (specId: string) => { ok: boolean; message: string };
+  onPurchaseUpgrade: (
+    specId: string,
+    category: VehicleUpgradeCategory,
+  ) => { ok: boolean; message: string };
   onTriggerPoliceChase: () => void;
   onUpdateSettings: (partial: Partial<GameSettings>) => void;
   onMainMenu: () => void;
@@ -36,6 +54,7 @@ export function PauseMenu({
   onStartMission,
   onPurchaseOrSummon,
   onRepairVehicle,
+  onPurchaseUpgrade,
   onTriggerPoliceChase,
   onUpdateSettings,
   onMainMenu,
@@ -54,7 +73,7 @@ export function PauseMenu({
       aria-label="Game Paused"
     >
       <div
-        className="w-full max-w-3xl border border-amber-500/45 shadow-2xl overflow-hidden flex flex-col max-h-[88vh]"
+        className="w-full max-w-5xl border border-amber-500/45 shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
         style={{ backgroundColor: '#0c101c' }}
       >
         {/* Header Bar */}
@@ -255,14 +274,21 @@ export function PauseMenu({
                   {garageFeedback.message}
                 </div>
               )}
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5">
                 {GARAGE_IDS.map((specId) => {
                   const spec = VEHICLE_CATALOG[specId];
                   const owned = hud.unlockedVehicleIds.includes(specId);
                   const canAfford = hud.money >= spec.price;
-                  const speedPct = Math.round((spec.maxSpeed / 40) * 100);
-                  const accelPct = Math.round((spec.acceleration / 22) * 100);
-                  const condition = normalizeVehicleCondition(hud.vehicleConditions[specId], 100);
+                  const condition = owned
+                    ? normalizeVehicleCondition(hud.vehicleConditions[specId], 100)
+                    : 100;
+                  const upgrades = owned
+                    ? normalizeVehicleUpgrades(hud.vehicleUpgrades[specId])
+                    : { engine: 0, handling: 0, brakes: 0 };
+                  const metrics = getEffectiveVehicleMetrics(spec, upgrades, condition);
+
+                  const speedPct = Math.min(100, Math.round((metrics.effectiveTopSpeedKmh / 160) * 100));
+                  const accelPct = Math.min(100, Math.round((metrics.effectiveAccel / 25) * 100));
                   const condDesc = describeVehicleCondition(condition);
                   const repairCost = calculateVehicleRepairCost(condition);
                   const canAffordRepair = hud.money >= repairCost;
@@ -277,7 +303,7 @@ export function PauseMenu({
                   return (
                     <div
                       key={specId}
-                      className="border border-stone-800 bg-[#0e1320] p-4 flex flex-col justify-between gap-4"
+                      className="border border-stone-800 bg-[#0e1320] p-3.5 flex flex-col justify-between gap-3"
                     >
                       <div>
                         <div className="flex items-center justify-between">
@@ -290,19 +316,40 @@ export function PauseMenu({
                           />
                         </div>
                         <p className="text-[11px] text-stone-400 mt-0.5">{spec.subtitle}</p>
-                        <div className="mt-3 space-y-2 text-[10px] uppercase tracking-wider text-stone-300">
+
+                        {/* Performance Preview (Stock vs Tuned vs Current Effective) */}
+                        <div className="mt-2.5 space-y-1.5 text-[10px] uppercase tracking-wider text-stone-300">
                           <div>
                             <div className="flex justify-between mb-0.5">
-                              <span>Top Speed</span>
-                              <span className="tabular-nums">{Math.round(spec.maxSpeed * 3.6)} km/h</span>
+                              <span>
+                                {metrics.isDamagedDegraded
+                                  ? 'Current Speed (Damaged)'
+                                  : upgrades.engine > 0
+                                    ? 'Tuned Top Speed'
+                                    : 'Top Speed'}
+                              </span>
+                              <span className="tabular-nums font-semibold">
+                                {metrics.effectiveTopSpeedKmh} km/h
+                              </span>
                             </div>
                             <div className="h-1.5 bg-stone-800">
                               <div className="h-full bg-amber-400" style={{ width: `${speedPct}%` }} />
                             </div>
+                            <div className="flex justify-between mt-0.5 text-[9px] text-stone-400">
+                              <span>Stock {metrics.baseTopSpeedKmh} km/h</span>
+                              {upgrades.engine > 0 && (
+                                <span className="text-amber-300">
+                                  Tuned {metrics.upgradedTopSpeedKmh} km/h
+                                </span>
+                              )}
+                            </div>
                           </div>
+
                           <div>
                             <div className="flex justify-between mb-0.5">
-                              <span>Acceleration</span>
+                              <span>
+                                {metrics.isDamagedDegraded ? 'Current Accel (Damaged)' : 'Acceleration'}
+                              </span>
                               <span className="tabular-nums">{accelPct}%</span>
                             </div>
                             <div className="h-1.5 bg-stone-800">
@@ -311,7 +358,7 @@ export function PauseMenu({
                           </div>
 
                           {owned && (
-                            <div className="pt-1 border-t border-stone-800/80">
+                            <div className="pt-1.5 border-t border-stone-800/80">
                               <div className="flex justify-between mb-0.5">
                                 <span>Condition · {condDesc.shortLabel}</span>
                                 <span
@@ -327,7 +374,7 @@ export function PauseMenu({
                                   style={{ width: `${condition}%`, backgroundColor: condColor }}
                                 />
                               </div>
-                              <div className="flex justify-between mt-1.5 text-[10px] text-stone-400">
+                              <div className="flex justify-between mt-1 text-[10px] text-stone-400">
                                 <span>Repair Cost</span>
                                 <span className="tabular-nums font-semibold text-stone-200">
                                   ${repairCost.toLocaleString()}
@@ -336,9 +383,98 @@ export function PauseMenu({
                             </div>
                           )}
                         </div>
+
+                        {/* Performance Upgrades (Engine, Handling, Brakes) */}
+                        {owned ? (
+                          <div className="mt-2.5 pt-2 border-t border-stone-800/90 space-y-2">
+                            {UPGRADE_CATEGORIES.map((category) => {
+                              const level = upgrades[category];
+                              const stageLabel = getUpgradeStageLabel(level);
+                              const nextCost = getNextUpgradeCost(category, level);
+                              const nextBonus = getNextUpgradeBonusSummary(category, level);
+                              const activeSummary = getUpgradeCumulativeSummary(category, level);
+                              const isMax = nextCost === null;
+                              const canAffordUpg = !isMax && hud.money >= nextCost;
+                              const catLabel = UPGRADE_CATEGORY_LABELS[category];
+
+                              return (
+                                <div
+                                  key={category}
+                                  className="bg-[#090d16] border border-stone-800/80 px-2.5 py-1.5"
+                                >
+                                  <div className="flex items-center justify-between gap-2 text-[10px] uppercase tracking-wider">
+                                    <span className="font-display font-bold text-stone-200">
+                                      {catLabel}
+                                    </span>
+                                    <div className="flex items-center gap-1.5">
+                                      <span className="flex gap-0.5" aria-hidden="true">
+                                        {[1, 2, 3].map((pip) => (
+                                          <span
+                                            key={pip}
+                                            className={`w-2.5 h-1 ${
+                                              pip <= level ? 'bg-amber-400' : 'bg-stone-700'
+                                            }`}
+                                          />
+                                        ))}
+                                      </span>
+                                      <span
+                                        className={`font-bold ${
+                                          isMax
+                                            ? 'text-emerald-300'
+                                            : level > 0
+                                              ? 'text-amber-300'
+                                              : 'text-stone-400'
+                                        }`}
+                                      >
+                                        {stageLabel}
+                                      </span>
+                                    </div>
+                                  </div>
+
+                                  <div className="text-[9px] text-stone-400 mt-0.5 leading-snug">
+                                    {isMax
+                                      ? `Maxed (${activeSummary})`
+                                      : `${nextBonus} · Now: ${activeSummary}`}
+                                  </div>
+
+                                  <button
+                                    type="button"
+                                    disabled={isMax || !canAffordUpg}
+                                    aria-label={`Upgrade ${catLabel} ${spec.name}`}
+                                    onClick={() => {
+                                      const res = onPurchaseUpgrade(specId, category);
+                                      setGarageFeedback(res);
+                                    }}
+                                    className={`mt-1.5 w-full py-1 px-2 font-display text-[10px] font-bold uppercase tracking-[0.12em] border transition-colors ${
+                                      isMax
+                                        ? 'bg-emerald-950/40 text-emerald-300 border-emerald-500/40 cursor-default'
+                                        : canAffordUpg
+                                          ? 'bg-amber-500/15 text-amber-200 border-amber-400/70 hover:bg-amber-400 hover:text-stone-950 cursor-pointer'
+                                          : 'bg-stone-900 text-stone-500 border-stone-800 cursor-not-allowed'
+                                    }`}
+                                  >
+                                    {isMax
+                                      ? 'MAX LEVEL'
+                                      : `UPGRADE ${catLabel.toUpperCase()} — $${nextCost.toLocaleString()}`}
+                                  </button>
+
+                                  {!isMax && !canAffordUpg && (
+                                    <div className="mt-0.5 text-[9px] text-rose-400 font-semibold">
+                                      Insufficient balance (need ${nextCost.toLocaleString()})
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div className="mt-2.5 pt-2 border-t border-stone-800/80 text-[10px] text-stone-400 leading-relaxed">
+                            Purchase vehicle to unlock Engine, Handling & Brake tuning (Stock Stage 0).
+                          </div>
+                        )}
                       </div>
 
-                      <div className="flex flex-col gap-2">
+                      <div className="flex flex-col gap-1.5 pt-1">
                         <button
                           type="button"
                           disabled={!owned && !canAfford}
@@ -346,7 +482,7 @@ export function PauseMenu({
                             const res = onPurchaseOrSummon(specId);
                             setGarageFeedback(res);
                           }}
-                          className={`w-full py-2.5 font-display text-xs font-bold uppercase tracking-[0.14em] cursor-pointer ${
+                          className={`w-full py-2 font-display text-xs font-bold uppercase tracking-[0.14em] cursor-pointer ${
                             owned
                               ? 'bg-teal-400 text-stone-950 hover:bg-teal-300'
                               : canAfford
@@ -366,7 +502,7 @@ export function PauseMenu({
                               const res = onRepairVehicle(specId);
                               setGarageFeedback(res);
                             }}
-                            className={`w-full py-2 font-display text-[11px] font-bold uppercase tracking-[0.14em] border ${
+                            className={`w-full py-1.5 font-display text-[11px] font-bold uppercase tracking-[0.14em] border ${
                               !needsRepair
                                 ? 'bg-stone-900 text-stone-500 border-stone-800 cursor-not-allowed'
                                 : canAffordRepair

@@ -119,6 +119,14 @@ export interface MissionDefinition {
   checkpoints: MissionCheckpoint[];
 }
 
+export type VehicleUpgradeCategory = 'engine' | 'handling' | 'brakes';
+
+export interface VehicleUpgradeLevels {
+  engine: number;
+  handling: number;
+  brakes: number;
+}
+
 export interface SaveData {
   version: number;
   money: number;
@@ -135,6 +143,7 @@ export interface SaveData {
   };
   settings: GameSettings;
   vehicleConditions: Record<string, number>;
+  vehicleUpgrades: Record<string, VehicleUpgradeLevels>;
   savedAt: number;
 }
 
@@ -198,6 +207,7 @@ export interface HudSnapshot {
   completedMissionIds: string[];
   unlockedVehicleIds: string[];
   vehicleConditions: Record<string, number>;
+  vehicleUpgrades: Record<string, VehicleUpgradeLevels>;
   activeMissionId: string | null;
   gameOverSummary: GameOverSummary | null;
   pointerLocked: boolean;
