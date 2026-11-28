@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CityLayout, ROAD_COORDS, ROAD_WIDTH } from './cityData';
 import { sampleShorelineContourX } from './coastalShorelineAssets';
+import { COLLISION_MASK, WorldCollisionRegistry } from './worldCollision';
 
 export interface HarbourEnvironmentStats {
   harbourPropCount: number;
@@ -41,6 +42,7 @@ export interface HarbourEnvironmentBuildContext {
   stormDarknessUniform: { value: number };
   nightFactorUniform: { value: number };
   maxAnisotropy?: number;
+  collision?: WorldCollisionRegistry;
 }
 
 export const HARBOUR_CRANE_FOOTPRINTS = [
@@ -873,6 +875,19 @@ export function buildHarbourEnvironmentAssets(
     if (!isHarbourSpotClear(x, z, 1.35)) return;
     propFootprints.push({ x, z, radius: 1.15, kind: 'cargo_pallet' });
     harbourPropCount += 1;
+    ctx.collision?.addCollider({
+      kind: 'obb',
+      id: `harbour_pallet_${harbourPropCount}`,
+      category: 'harbour_cargo',
+      x,
+      z,
+      halfW: 0.62,
+      halfD: 0.6,
+      rotY,
+      minY: 0,
+      maxY: 1.8,
+      mask: COLLISION_MASK.ALL,
+    });
 
     pushItem(palletItems, x, 0, z, 1.0, 1.0, 1.0, rotY);
     if (variant === 'crates' || variant === 'mixed') {
@@ -898,6 +913,17 @@ export function buildHarbourEnvironmentAssets(
     if (!isHarbourSpotClear(x, z, 0.9)) return;
     propFootprints.push({ x, z, radius: 0.78 * scale, kind: 'cable_reel' });
     harbourPropCount += 1;
+    ctx.collision?.addCollider({
+      kind: 'circle',
+      id: `harbour_reel_${harbourPropCount}`,
+      category: 'harbour_cargo',
+      x,
+      z,
+      radius: 0.6 * scale,
+      minY: 0,
+      maxY: 1.3 * scale,
+      mask: COLLISION_MASK.ALL,
+    });
     pushItem(reelFlangeItems, x, 0, z, scale, scale, scale, rotY);
     pushItem(reelCoreItems, x, 0, z, scale, scale, scale, rotY);
   };
@@ -906,6 +932,19 @@ export function buildHarbourEnvironmentAssets(
     if (!isHarbourSpotClear(x, z, 1.5)) return;
     propFootprints.push({ x, z, radius: 1.35, kind: 'pipe_bundle' });
     harbourPropCount += 1;
+    ctx.collision?.addCollider({
+      kind: 'obb',
+      id: `harbour_pipes_${harbourPropCount}`,
+      category: 'harbour_cargo',
+      x,
+      z,
+      halfW: 1.72,
+      halfD: 0.58,
+      rotY,
+      minY: 0,
+      maxY: 0.9,
+      mask: COLLISION_MASK.ALL,
+    });
     const cos = Math.cos(rotY);
     const sin = Math.sin(rotY);
     // Timber dunnage sleepers underneath pipes
@@ -943,6 +982,19 @@ export function buildHarbourEnvironmentAssets(
     if (!isHarbourSpotClear(x, z, 1.55)) return;
     propFootprints.push({ x, z, radius: 1.45, kind: 'cargo_rack' });
     harbourDockEquipmentCount += 1;
+    ctx.collision?.addCollider({
+      kind: 'obb',
+      id: `harbour_rack_${harbourDockEquipmentCount}`,
+      category: 'harbour_cargo',
+      x,
+      z,
+      halfW: 1.45,
+      halfD: 0.56,
+      rotY,
+      minY: 0,
+      maxY: 2.5,
+      mask: COLLISION_MASK.ALL,
+    });
     pushItem(rackItems, x, 0, z, 1.0, 1.0, 1.0, rotY);
     // Populate rack shelves with crates and secured cargo boxes
     const cos = Math.cos(rotY);
@@ -957,6 +1009,19 @@ export function buildHarbourEnvironmentAssets(
     if (!isHarbourSpotClear(x, z, 0.8)) return;
     propFootprints.push({ x, z, radius: 0.65, kind: 'coiled_hose' });
     harbourPropCount += 1;
+    ctx.collision?.addCollider({
+      kind: 'obb',
+      id: `harbour_hose_${harbourPropCount}`,
+      category: 'harbour_cargo',
+      x,
+      z,
+      halfW: 0.52,
+      halfD: 0.52,
+      rotY,
+      minY: 0,
+      maxY: 0.6,
+      mask: COLLISION_MASK.ALL,
+    });
     pushItem(palletItems, x, 0, z, 0.95, 0.8, 0.95, rotY);
     for (let layer = 0; layer < 3; layer++) {
       pushItem(hoseCoilItems, x, 0.16 + layer * 0.1, z, 0.86 - layer * 0.05, 0.1, 0.86 - layer * 0.05, rotY);
@@ -1001,6 +1066,19 @@ export function buildHarbourEnvironmentAssets(
     // Steel bumper backing bracket
     pushItem(steelEquipItems, quayEdgeX + 0.32, 0.32, qz, 0.14, 0.52, 1.82, 0);
     harbourDockEquipmentCount += 1;
+    ctx.collision?.addCollider({
+      kind: 'obb',
+      id: `quay_bumper_${qz}`,
+      category: 'harbour_machinery',
+      x: quayEdgeX + 0.2,
+      z: qz,
+      halfW: 0.24,
+      halfD: 0.92,
+      rotY: 0,
+      minY: 0,
+      maxY: 0.8,
+      mask: COLLISION_MASK.ALL,
+    });
   }
   // 2 Quay access safety ladders descending water face + 2 recessed apron drain grates
   for (const lz of [28, 63]) {
@@ -1026,6 +1104,19 @@ export function buildHarbourEnvironmentAssets(
     pushItem(steelEquipItems, -136.6, 0.52, sz, 0.12, 1.04, 0.12, 0);
     pushItem(steelEquipItems, -136.6, 0.52, sz + 3.2, 0.12, 1.04, 0.12, 0);
     pushItem(cableCoilItems, -136.6, 0.88, sz + 1.6, 0.045, 0.045, 3.2, 0);
+    ctx.collision?.addCollider({
+      kind: 'capsule',
+      id: `quay_safety_chain_${sz}`,
+      category: 'harbour_machinery',
+      ax: -136.6,
+      az: sz,
+      bx: -136.6,
+      bz: sz + 3.2,
+      radius: 0.12,
+      minY: 0,
+      maxY: 1.2,
+      mask: COLLISION_MASK.ALL,
+    });
     // Work light pole + emissive lamp lens on middle stanchion
     if (sz === 64) {
       pushItem(steelEquipItems, -136.6, 2.1, sz, 0.1, 3.8, 0.1, 0);
@@ -1043,6 +1134,34 @@ export function buildHarbourEnvironmentAssets(
     if (!isHarbourSpotClear(x, z, 1.6)) return;
     propFootprints.push({ x, z, radius: 1.5, kind: 'forklift' });
     harbourMachineryCount += 1;
+    const fCos = Math.cos(rotY);
+    const fSin = Math.sin(rotY);
+    ctx.collision?.addCollider({
+      kind: 'obb',
+      id: `harbour_forklift_body_${harbourMachineryCount}`,
+      category: 'harbour_machinery',
+      x: x - 0.30 * fSin,
+      z: z - 0.30 * fCos,
+      halfW: 0.62,
+      halfD: 1.02,
+      rotY,
+      minY: 0,
+      maxY: 2.2,
+      mask: COLLISION_MASK.ALL,
+    });
+    ctx.collision?.addCollider({
+      kind: 'obb',
+      id: `harbour_forklift_forks_${harbourMachineryCount}`,
+      category: 'harbour_machinery',
+      x: x + 1.44 * fSin,
+      z: z + 1.44 * fCos,
+      halfW: 0.62,
+      halfD: 0.56,
+      rotY,
+      minY: 0,
+      maxY: 1.5,
+      mask: COLLISION_MASK.ALL,
+    });
 
     const g = new THREE.Group();
     g.name = 'harbour_machinery_forklift';
@@ -1152,6 +1271,34 @@ export function buildHarbourEnvironmentAssets(
     if (!isHarbourSpotClear(x, z, 1.85)) return;
     propFootprints.push({ x, z, radius: 1.75, kind: 'yard_tug' });
     harbourMachineryCount += 1;
+    const tCos = Math.cos(rotY);
+    const tSin = Math.sin(rotY);
+    ctx.collision?.addCollider({
+      kind: 'obb',
+      id: `harbour_tug_tractor_${harbourMachineryCount}`,
+      category: 'harbour_machinery',
+      x: x + 0.8 * tSin,
+      z: z + 0.8 * tCos,
+      halfW: 0.66,
+      halfD: 1.02,
+      rotY,
+      minY: 0,
+      maxY: 2.0,
+      mask: COLLISION_MASK.ALL,
+    });
+    ctx.collision?.addCollider({
+      kind: 'obb',
+      id: `harbour_tug_trailer_${harbourMachineryCount}`,
+      category: 'harbour_machinery',
+      x: x - 1.72 * tSin,
+      z: z - 1.72 * tCos,
+      halfW: 0.72,
+      halfD: 1.16,
+      rotY,
+      minY: 0,
+      maxY: 1.7,
+      mask: COLLISION_MASK.ALL,
+    });
 
     const g = new THREE.Group();
     g.name = 'harbour_machinery_yard_tug';
@@ -1455,6 +1602,19 @@ export function buildHarbourEnvironmentAssets(
     vGroup.add(stbdLight);
 
     marinaRoot.add(vGroup);
+    ctx.collision?.addCollider({
+      kind: 'obb',
+      id: `${spec.id}_hull`,
+      category: 'watercraft',
+      x: spec.x,
+      z: spec.z,
+      halfW: spec.length * 0.48,
+      halfD: spec.beam * 0.49,
+      rotY: spec.heading,
+      minY: -1.5,
+      maxY: 3.5,
+      mask: COLLISION_MASK.ALL,
+    });
 
     // Connect sagging catenary mooring lines directly to existing pier cleats / dolphin pilings
     if (spec.ropes) {
@@ -1600,6 +1760,17 @@ export function buildHarbourEnvironmentAssets(
     pushItem(lifePostItems, lx, 0.475, lz, 1, 1, 1, rotY);
     pushItem(lifeRingItems, lx, 0.475, lz, 1, 1, 1, rotY);
     marinaSafetyPropCount += 1;
+    ctx.collision?.addCollider({
+      kind: 'circle',
+      id: `marina_lifering_${marinaSafetyPropCount}`,
+      category: 'coastal_structure',
+      x: lx,
+      z: lz,
+      radius: 0.24,
+      minY: 0,
+      maxY: 1.8,
+      mask: COLLISION_MASK.ALL,
+    });
   }
 
   // 1 Marina Slip & No-Wake Directory Sign at Pier west entrance north edge (x=120.2, z=90.52)
@@ -1617,6 +1788,19 @@ export function buildHarbourEnvironmentAssets(
   signBoard.scale.set(1.22, 0.62, 0.03);
   signBoard.position.set(120.2, 0.475 + 1.52, 90.525);
   marinaRoot.add(signBoard);
+  ctx.collision?.addCollider({
+    kind: 'obb',
+    id: 'marina_slip_sign',
+    category: 'coastal_structure',
+    x: 120.2,
+    z: 90.52,
+    halfW: 0.66,
+    halfD: 0.16,
+    rotY: 0,
+    minY: 0,
+    maxY: 2.4,
+    mask: COLLISION_MASK.ALL,
+  });
   marinaSafetyPropCount += 1;
 
   // -------------------------------------------------------------------------

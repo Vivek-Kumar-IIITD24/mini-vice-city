@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { OceanAtmosphericUniforms } from './cityBuilder';
+import { COLLISION_MASK, WorldCollisionRegistry } from './worldCollision';
 
 // =========================================================================
 // PHASE 2E-2: BEACH, SHORELINE, COASTAL SURF, BOARDWALK & MARINA PIER ASSETS
@@ -57,6 +58,7 @@ export interface CoastalShorelineContext {
   disposables: Array<{ dispose: () => void }>;
   emissiveBuildingMaterials?: THREE.MeshStandardMaterial[];
   maxAnisotropy?: number;
+  collision?: WorldCollisionRegistry;
 }
 
 export interface CoastalShorelineBuildResult {
@@ -1816,11 +1818,47 @@ export function buildCoastalShorelineAssets(
     if (!placedPostZ.has(z0)) {
       placedPostZ.add(z0);
       postTransforms.push({ pos: [118.10, 0.14, z0] });
+      ctx.collision?.addCollider({
+        kind: 'circle',
+        id: `bw_post_${z0.toFixed(2)}`,
+        category: 'coastal_railing',
+        x: 118.10,
+        z: z0,
+        radius: 0.14,
+        minY: 0,
+        maxY: 1.3,
+        mask: COLLISION_MASK.ALL,
+      });
     }
     if (!placedPostZ.has(z1)) {
       placedPostZ.add(z1);
       postTransforms.push({ pos: [118.10, 0.14, z1] });
+      ctx.collision?.addCollider({
+        kind: 'circle',
+        id: `bw_post_${z1.toFixed(2)}`,
+        category: 'coastal_railing',
+        x: 118.10,
+        z: z1,
+        radius: 0.14,
+        minY: 0,
+        maxY: 1.3,
+        mask: COLLISION_MASK.ALL,
+      });
     }
+
+    ctx.collision?.addCollider({
+      kind: 'capsule',
+      id: `bw_rail_${i}`,
+      category: 'coastal_railing',
+      ax: 118.06,
+      az: z0,
+      bx: 118.06,
+      bz: z1,
+      radius: 0.12,
+      minY: 0,
+      maxY: 1.3,
+      mask: COLLISION_MASK.ALL,
+    });
 
     // 3 horizontal weathered cedar rails (matching Ref 4, 6, 8, 9!)
     const segLen = z1 - z0 + 0.06;
@@ -1915,6 +1953,17 @@ export function buildCoastalShorelineAssets(
           { pos: [px, ropeBaseY + 0.09, pz], scale: [1.08, 1.0, 1.08] },
           { pos: [px, ropeBaseY + 0.18, pz], scale: [1.06, 1.0, 1.06] },
         );
+        ctx.collision?.addCollider({
+          kind: 'circle',
+          id: `pier_dolphin_${px.toFixed(2)}_${pz.toFixed(2)}`,
+          category: 'coastal_structure',
+          x: px,
+          z: pz,
+          radius: 0.24,
+          minY: 0,
+          maxY: 2.0,
+          mask: COLLISION_MASK.ALL,
+        });
       }
     }
     // Heavy transverse pile-cap cross-beam under the pier deck
@@ -1947,9 +1996,33 @@ export function buildCoastalShorelineAssets(
   // 4C. Pier Perimeter Timber Railings (North z=90.2, South z=101.8, East Overlook x=154.8; West approach OPEN!)
   const pierRailXStops = [119.2, 123.6, 128.0, 132.4, 136.8, 141.2, 145.6, 150.0, 154.6];
   for (const sideZ of [90.22, 101.78]) {
+    ctx.collision?.addCollider({
+      kind: 'capsule',
+      id: `pier_rail_${sideZ < 96 ? 'north' : 'south'}`,
+      category: 'coastal_railing',
+      ax: 118.10,
+      az: sideZ,
+      bx: 154.6,
+      bz: sideZ,
+      radius: 0.13,
+      minY: 0,
+      maxY: 1.6,
+      mask: COLLISION_MASK.ALL,
+    });
     for (let i = 0; i < pierRailXStops.length; i++) {
       const px = pierRailXStops[i];
       postTransforms.push({ pos: [px, 0.45, sideZ] });
+      ctx.collision?.addCollider({
+        kind: 'circle',
+        id: `pier_post_${sideZ < 96 ? 'n' : 's'}_${i}`,
+        category: 'coastal_railing',
+        x: px,
+        z: sideZ,
+        radius: 0.14,
+        minY: 0,
+        maxY: 1.6,
+        mask: COLLISION_MASK.ALL,
+      });
       // Marine safety lanterns mounted atop alternate pier posts (indices 1, 4, 7)
       if (i === 1 || i === 4 || i === 7) {
         lanternBulbTransforms.push({ pos: [px, 1.62, sideZ], scale: [0.16, 0.18, 0.16] });
@@ -1971,10 +2044,34 @@ export function buildCoastalShorelineAssets(
     }
   }
   // East overlook end railing (x = 154.6, z = 90.22..101.78)
+  ctx.collision?.addCollider({
+    kind: 'capsule',
+    id: 'pier_rail_east',
+    category: 'coastal_railing',
+    ax: 154.6,
+    az: 90.22,
+    bx: 154.6,
+    bz: 101.78,
+    radius: 0.14,
+    minY: 0,
+    maxY: 1.6,
+    mask: COLLISION_MASK.ALL,
+  });
   const pierEndZStops = [90.22, 93.11, 96.0, 98.89, 101.78];
   for (let i = 0; i < pierEndZStops.length; i++) {
     if (i > 0 && i < pierEndZStops.length - 1) {
       postTransforms.push({ pos: [154.6, 0.45, pierEndZStops[i]] });
+      ctx.collision?.addCollider({
+        kind: 'circle',
+        id: `pier_end_post_${i}`,
+        category: 'coastal_railing',
+        x: 154.6,
+        z: pierEndZStops[i],
+        radius: 0.14,
+        minY: 0,
+        maxY: 1.6,
+        mask: COLLISION_MASK.ALL,
+      });
     }
     if (i < pierEndZStops.length - 1) {
       const zMid = (pierEndZStops[i] + pierEndZStops[i + 1]) * 0.5;
@@ -2021,6 +2118,19 @@ export function buildCoastalShorelineAssets(
         rot: [0, 0, pitch],
         scale: [rampLen, 0.14, 0.14],
       });
+      ctx.collision?.addCollider({
+        kind: 'capsule',
+        id: `beach_ramp_curb_${az}_${dz < 0 ? 'n' : 's'}`,
+        category: 'coastal_railing',
+        ax: 118.2,
+        az: az + dz,
+        bx: 121.4,
+        bz: az + dz,
+        radius: 0.08,
+        minY: 0,
+        maxY: 0.5,
+        mask: COLLISION_MASK.ALL,
+      });
     }
     // Discreet coastal access bollard lantern on boardwalk entrance flank (x = 118.10)
     lanternBulbTransforms.push({ pos: [118.10, 1.24, az - 3.2], scale: [0.14, 0.14, 0.14] });
@@ -2034,6 +2144,17 @@ export function buildCoastalShorelineAssets(
     const sy = evaluateBeachSurfaceWorldY(119.35, sz);
     // Vertical timber shower post planted firmly in sand
     postTransforms.push({ pos: [119.35, sy - 0.15, sz], scale: [1.15, 2.25, 1.15] });
+    ctx.collision?.addCollider({
+      kind: 'circle',
+      id: `beach_shower_${sz}`,
+      category: 'coastal_structure',
+      x: 119.35,
+      z: sz,
+      radius: 0.20,
+      minY: 0,
+      maxY: 2.3,
+      mask: COLLISION_MASK.ALL,
+    });
     // Wooden slatted rinse-pad base
     railTransforms.push({ pos: [119.85, sy + 0.03, sz], scale: [1.05, 0.08, 1.05] });
     // Stainless pipe arm + shower head
@@ -2049,6 +2170,17 @@ export function buildCoastalShorelineAssets(
   for (const mz of [-100.5, -11.5, 28.5, 68.5]) {
     const my = evaluateBeachSurfaceWorldY(119.7, mz);
     postTransforms.push({ pos: [119.7, my - 0.18, mz], scale: [0.92, 1.32, 0.92] });
+    ctx.collision?.addCollider({
+      kind: 'circle',
+      id: `beach_marker_${mz}`,
+      category: 'coastal_structure',
+      x: 119.7,
+      z: mz,
+      radius: 0.16,
+      minY: 0,
+      maxY: 1.5,
+      mask: COLLISION_MASK.ALL,
+    });
     // Small coastal marker plaque on top of post
     lanternCapTransforms.push({ pos: [119.7, my + 1.08, mz], scale: [0.06, 0.34, 0.42] });
     coastalDetailCount += 1;

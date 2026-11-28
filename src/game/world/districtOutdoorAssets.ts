@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { CityLayout, ROAD_COORDS, ROAD_WIDTH } from './cityData';
 import { DistrictId } from '../types';
+import { COLLISION_MASK, WorldCollisionRegistry } from './worldCollision';
 
 export interface DistrictOutdoorStats {
   downtownPropsCount: number;
@@ -28,6 +29,7 @@ export interface DistrictOutdoorBuildContext {
   disposables: Array<{ dispose: () => void }>;
   extraExclusions?: Array<{ x: number; z: number; radius: number }>;
   maxAnisotropy?: number;
+  collision?: WorldCollisionRegistry;
 }
 
 const PARKED_VEHICLE_EXCLUSIONS = [
@@ -658,6 +660,19 @@ export function buildDistrictOutdoorAssets(
   ) => {
     if (!isSpotSafe(x, z, 0.72 * scale, 1.15)) return;
     recordProp(district, 'architectural_planter', x, z, 0.72 * scale);
+    ctx.collision?.addCollider({
+      kind: 'obb',
+      id: `outdoor_planter_${placedProps.length}`,
+      category: 'outdoor_prop',
+      x,
+      z,
+      halfW: 0.68 * scale,
+      halfD: 0.68 * scale,
+      rotY,
+      minY: 0,
+      maxY: 1.2 * scale,
+      mask: COLLISION_MASK.ALL,
+    });
     pushInst(planterItems, x, baseY, z, scale, scale, scale, rotY, stoneTint);
     pushInst(shrubItems, x, baseY + 0.66 * scale, z, scale * 1.05, scale * 1.05, scale * 1.05, rotY + 0.4, shrubTint);
     if (flowerTint !== undefined) {
@@ -696,6 +711,19 @@ export function buildDistrictOutdoorAssets(
     const rad = Math.max(w, d) * 0.48;
     if (!isSpotSafe(x, z, rad, 1.0)) return;
     recordProp(district, 'garden_bed', x, z, rad);
+    ctx.collision?.addCollider({
+      kind: 'obb',
+      id: `outdoor_garden_bed_${placedProps.length}`,
+      category: 'outdoor_prop',
+      x,
+      z,
+      halfW: w * 0.5,
+      halfD: d * 0.5,
+      rotY,
+      minY: 0,
+      maxY: 0.7,
+      mask: COLLISION_MASK.ALL,
+    });
 
     // Low sculpted stone bed border & dark mulch bed inside
     pushInst(stoneBedItems, x, baseY + 0.14, z, w, 0.28, d, rotY, borderTint);
@@ -727,6 +755,17 @@ export function buildDistrictOutdoorAssets(
   ) => {
     if (!isSpotSafe(x, z, 1.25, 1.3)) return;
     recordProp(district, 'patio_umbrella_table', x, z, 1.22);
+    ctx.collision?.addCollider({
+      kind: 'circle',
+      id: `outdoor_patio_${placedProps.length}`,
+      category: 'outdoor_prop',
+      x,
+      z,
+      radius: 0.94,
+      minY: 0,
+      maxY: 1.8,
+      mask: COLLISION_MASK.ALL,
+    });
     pushInst(patioTableItems, x, 0, z, 1, 1, 1, rotY, frameTint);
     pushInst(patioCanopyItems, x, 0, z, 1, 1, 1, rotY, canopyTint);
   };
@@ -737,6 +776,18 @@ export function buildDistrictOutdoorAssets(
   // Vice Tower South Forecourt Plaza (x ∈ [-7..7], z ∈ [-54..-44])
   if (isSpotSafe(0, -49.2, 1.75, 1.5)) {
     recordProp(DistrictId.Downtown, 'civic_plaza_sculpture', 0, -49.2, 1.75);
+    ctx.collision?.addCollider({
+      kind: 'aabb',
+      id: 'downtown_civic_sculpture',
+      category: 'outdoor_prop',
+      minX: -1.56,
+      maxX: 1.56,
+      minZ: -49.2 - 1.56,
+      maxZ: -49.2 + 1.56,
+      minY: 0,
+      maxY: 4.0,
+      mask: COLLISION_MASK.ALL,
+    });
     pushInst(dtPlinthItems, 0, 0, -49.2, 1, 1, 1, 0, 0xe8dfd0);
     pushInst(dtMetalItems, 0, 0, -49.2, 1, 1, 1, 0, 0xffffff);
   }
@@ -754,6 +805,18 @@ export function buildDistrictOutdoorAssets(
   for (const lx of [-2.9, 2.9]) {
     if (isSpotSafe(lx, -45.4, 0.9, 1.2)) {
       recordProp(DistrictId.Downtown, 'travertine_ledge', lx, -45.4, 0.85);
+      ctx.collision?.addCollider({
+        kind: 'aabb',
+        id: `downtown_travertine_ledge_${lx < 0 ? 'w' : 'e'}`,
+        category: 'outdoor_prop',
+        minX: lx - 1.06,
+        maxX: lx + 1.06,
+        minZ: -45.4 - 0.37,
+        maxZ: -45.4 + 0.37,
+        minY: 0,
+        maxY: 0.7,
+        mask: COLLISION_MASK.ALL,
+      });
       pushInst(stoneBedItems, lx, 0.24, -45.4, 2.1, 0.48, 0.72, 0, 0xe6dcc9);
     }
   }
@@ -847,6 +910,19 @@ export function buildDistrictOutdoorAssets(
   ]) {
     if (isSpotSafe(sx, sz, 1.2, 1.25)) {
       recordProp(DistrictId.Entertainment, 'lounge_louver_screen', sx, sz, 1.15);
+      ctx.collision?.addCollider({
+        kind: 'obb',
+        id: `neon_louver_screen_${placedProps.length}`,
+        category: 'outdoor_prop',
+        x: sx,
+        z: sz,
+        halfW: 1.08,
+        halfD: 0.23,
+        rotY,
+        minY: 0,
+        maxY: 2.3,
+        mask: COLLISION_MASK.ALL,
+      });
       pushInst(loungeScreenItems, sx, 0, sz, 1, 1, 1, rotY, 0x252d42);
       pushInst(loungeGlowItems, sx, 0, sz, 1, 1, 1, rotY, 0xfef3c7);
     }
@@ -877,6 +953,19 @@ export function buildDistrictOutdoorAssets(
   for (const [qx, qz, qRot, ropeTint] of stanchionSpots) {
     if (isSpotSafe(qx, qz, 1.1, 1.0)) {
       recordProp(DistrictId.Entertainment, 'velvet_stanchion', qx, qz, 1.08);
+      ctx.collision?.addCollider({
+        kind: 'obb',
+        id: `neon_stanchion_${placedProps.length}`,
+        category: 'outdoor_prop',
+        x: qx,
+        z: qz,
+        halfW: 1.12,
+        halfD: 0.18,
+        rotY: qRot,
+        minY: 0,
+        maxY: 1.2,
+        mask: COLLISION_MASK.ALL,
+      });
       pushInst(stanchionPostItems, qx, 0, qz, 1, 1, 1, qRot, 0xffffff);
       pushInst(stanchionRopeItems, qx, 0, qz, 1, 1, 1, qRot, ropeTint);
     }
@@ -902,6 +991,19 @@ export function buildDistrictOutdoorAssets(
   ]) {
     if (isSpotSafe(bx, bz, 1.15, 1.05)) {
       recordProp(DistrictId.Harbour, 'terminal_staging_board', bx, bz, 1.1);
+      ctx.collision?.addCollider({
+        kind: 'obb',
+        id: `harbour_staging_board_${placedProps.length}`,
+        category: 'outdoor_prop',
+        x: bx,
+        z: bz,
+        halfW: 0.85,
+        halfD: 0.18,
+        rotY: bRot,
+        minY: 0,
+        maxY: 2.4,
+        mask: COLLISION_MASK.ALL,
+      });
       // Posts + frame via stoneBedItems + sign face via harbourBoardItems
       const cos = Math.cos(bRot);
       const sin = Math.sin(bRot);

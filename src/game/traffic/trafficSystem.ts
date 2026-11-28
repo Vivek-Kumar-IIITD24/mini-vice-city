@@ -4,8 +4,17 @@ import { ROAD_COORDS, TRAFFIC_COLORS } from '../world/cityData';
 import { TrafficSignalVisual } from '../world/cityBuilder';
 import { createVehicleMesh, VehicleRig } from '../vehicles/vehicleModels';
 import { dampAngle, distSq2D } from '../core/math';
+import {
+  COLLISION_MASK,
+  ExternalVehicleFootprint,
+  WorldCollisionRegistry,
+  clampWorldPlayablePosition,
+  evaluateWorldGroundY,
+  getVehicleCollisionExtents,
+} from '../world/worldCollision';
 
 interface TrafficCar {
+  id: string;
   rig: VehicleRig;
   x: number;
   z: number;
@@ -73,11 +82,12 @@ export class TrafficSystem {
 
       const color = TRAFFIC_COLORS[i % TRAFFIC_COLORS.length];
       const rig = createVehicleMesh(TRAFFIC_SEDAN_SPEC, contactShadowMap, color);
-      rig.root.position.set(x, 0, z);
+      rig.root.position.set(x, evaluateWorldGroundY(x, z), z);
       rig.root.rotation.y = heading;
       this.root.add(rig.root);
 
       this.cars.push({
+        id: `traffic_${i}`,
         rig,
         x,
         z,
@@ -95,6 +105,36 @@ export class TrafficSystem {
 
   public getObstaclePositions(): Array<{ x: number; z: number; radius: number }> {
     return this.cars.map((c) => ({ x: c.x, z: c.z, radius: 2.1 }));
+  }
+
+  public getVehicleFootprints(): ExternalVehicleFootprint[] {
+    const ext = getVehicleCollisionExtents(TRAFFIC_SEDAN_SPEC);
+    return this.cars.map((c) => ({
+      id: c.id,
+      x: c.x,
+      z: c.z,
+      heading: c.heading,
+      halfW: ext.halfW,
+      halfD: ext.halfD,
+      speed: c.speed,
+    }));
+  }
+
+  public resolveImpactFromPlayer(
+    trafficId: string,
+    pushX: number,
+    pushZ: number,
+    impactSpeed: number,
+  ): void {
+    const c = this.cars.find((car) => car.id === trafficId);
+    if (!c) return;
+    c.speed = 0;
+    c.stopped = true;
+    c.turnCooldown = Math.max(c.turnCooldown, 1.2);
+    if (impactSpeed > 4) {
+      c.x += pushX * 0.16;
+      c.z += pushZ * 0.16;
+    }
   }
 
   public checkCollisionWithPlayerVehicle(
@@ -124,6 +164,8 @@ export class TrafficSystem {
     playerZ: number,
     nightFactor: number,
     signals: readonly TrafficSignalVisual[],
+    worldCollision?: WorldCollisionRegistry,
+    externalVehicles?: readonly ExternalVehicleFootprint[],
   ): void {
     const safeDt = Math.min(dt, 0.05);
 
@@ -150,7 +192,12 @@ export class TrafficSystem {
 
       const fx = -Math.sin(c.heading);
       const fz = -Math.cos(c.heading);
+      // Right-hand basis matching worldCollision: (-fz, fx)? Wait: right = (cos, -sin) = (-fz, fx)?
+      // Note: heading 0 -> f=(0,-1), right=(1,0) -> (-fz, fx) = (1, 0). Exact!
+      const rx = -fz;
+      const rz = fx;
       let shouldStop = false;
+      let avoidLaneShift = 0;
 
       // 1. Check distance to player or player car ahead
       const pdx = playerX - c.x;
@@ -158,8 +205,8 @@ export class TrafficSystem {
       const pDistSq = pdx * pdx + pdz * pdz;
       if (pDistSq < 110) {
         const fwdDot = pdx * fx + pdz * fz;
-        const sideDot = Math.abs(pdx * -fz + pdz * fx);
-        if (fwdDot > 0.5 && fwdDot < 9.5 && sideDot < 3.2) {
+        const sideDot = Math.abs(pdx * rx + pdz * rz);
+        if (fwdDot > 0.5 && fwdDot < 9.5 && sideDot < 3.0) {
           shouldStop = true;
         }
       }
@@ -173,11 +220,55 @@ export class TrafficSystem {
             const odx = o.x - c.x;
             const odz = o.z - c.z;
             const fwdDot = odx * fx + odz * fz;
-            const sideDot = Math.abs(odx * -fz + odz * fx);
-            if (fwdDot > 0.5 && fwdDot < 9.5 && sideDot < 2.6) {
+            const sideDot = Math.abs(odx * rx + odz * rz);
+            if (fwdDot > 0.5 && fwdDot < 9.5 && sideDot < 2.5) {
               shouldStop = true;
               break;
             }
+          }
+        }
+      }
+
+      // 2b. Yield to or smoothly skirt parked / external vehicles ahead
+      if (!shouldStop && externalVehicles) {
+        for (let j = 0; j < externalVehicles.length; j++) {
+          const ev = externalVehicles[j];
+          if (ev.id === c.id) continue;
+          if (distSq2D(c.x, c.z, ev.x, ev.z) < 120) {
+            const edx = ev.x - c.x;
+            const edz = ev.z - c.z;
+            const fwdDot = edx * fx + edz * fz;
+            const signedSide = edx * rx + edz * rz;
+            const sideAbs = Math.abs(signedSide);
+            if (fwdDot > 0.4 && fwdDot < 10.0) {
+              if (sideAbs < 1.25 + ev.halfW * 0.55) {
+                shouldStop = true;
+                break;
+              } else if (sideAbs < 2.55) {
+                // Curb-parked vehicle like marina_titan near lane edge: nudge laterally away
+                avoidLaneShift = signedSide >= 0 ? -0.95 : 0.95;
+              }
+            }
+          }
+        }
+      }
+
+      // 2c. Detect static world obstacles ahead (buildings, poles, trees, props)
+      if (!shouldStop && worldCollision) {
+        const ahead = worldCollision.findClosestObstacleAhead(
+          c.x,
+          c.z,
+          fx,
+          fz,
+          7.5,
+          0.95,
+          COLLISION_MASK.TRAFFIC_VEHICLE,
+        );
+        if (ahead.hit) {
+          if (ahead.dist < 4.4 && Math.abs(ahead.sideOffset) < 1.15) {
+            shouldStop = true;
+          } else {
+            avoidLaneShift = ahead.sideOffset >= 0 ? -0.85 : 0.85;
           }
         }
       }
@@ -191,7 +282,7 @@ export class TrafficSystem {
           const sdx = sig.intersectionX - c.x;
           const sdz = sig.intersectionZ - c.z;
           const fwdDot = sdx * fx + sdz * fz;
-          const sideDot = Math.abs(sdx * -fz + sdz * fx);
+          const sideDot = Math.abs(sdx * rx + sdz * rz);
           if (fwdDot > 7.5 && fwdDot < 13.5 && sideDot < 5.0) {
             shouldStop = true;
             break;
@@ -238,21 +329,43 @@ export class TrafficSystem {
         }
       }
 
-      // Gently steer toward desired lane centerline
+      // Gently steer toward desired lane centerline (shifted temporarily around edge obstacles)
       let targetHeading = 0;
       if (c.axis === 'ns') {
-        const laneX = ROAD_COORDS[c.roadIndex] + (c.dir === -1 ? LANE_OFFSET : -LANE_OFFSET);
+        const laneX =
+          ROAD_COORDS[c.roadIndex] + (c.dir === -1 ? LANE_OFFSET : -LANE_OFFSET) + avoidLaneShift * rx;
         c.x += (laneX - c.x) * (1 - Math.exp(-4.5 * safeDt));
         targetHeading = c.dir === -1 ? 0 : Math.PI;
       } else {
-        const laneZ = ROAD_COORDS[c.roadIndex] + (c.dir === 1 ? LANE_OFFSET : -LANE_OFFSET);
+        const laneZ =
+          ROAD_COORDS[c.roadIndex] + (c.dir === 1 ? LANE_OFFSET : -LANE_OFFSET) + avoidLaneShift * rz;
         c.z += (laneZ - c.z) * (1 - Math.exp(-4.5 * safeDt));
         targetHeading = c.dir === 1 ? -Math.PI / 2 : Math.PI / 2;
       }
       c.heading = dampAngle(c.heading, targetHeading, 6.5, safeDt);
 
+      // Static world collision safety pass for traffic hull
+      if (worldCollision) {
+        const col = worldCollision.resolveVehicleHull(
+          c.x,
+          c.z,
+          c.heading,
+          TRAFFIC_SEDAN_SPEC.width,
+          TRAFFIC_SEDAN_SPEC.length,
+          COLLISION_MASK.TRAFFIC_VEHICLE,
+        );
+        if (col.hit) {
+          c.x = col.x;
+          c.z = col.z;
+          c.speed *= 0.45;
+        }
+        const bounded = clampWorldPlayablePosition(c.x, c.z, 1.0, 'vehicle');
+        c.x = bounded.x;
+        c.z = bounded.z;
+      }
+
       // Update visual rig
-      c.rig.root.position.set(c.x, 0, c.z);
+      c.rig.root.position.set(c.x, evaluateWorldGroundY(c.x, c.z), c.z);
       c.rig.root.rotation.y = c.heading;
       const spinDelta = (c.speed / 0.34) * safeDt;
       for (let w = 0; w < c.rig.wheels.length; w++) {

@@ -13,7 +13,13 @@ import {
   stepPlayerAnimation,
 } from './playerAnimator';
 import { PlayerCharacterRig, createPlayerCharacterRig } from './playerModel';
-import { evaluateStreetscapeGroundY } from '../world/streetscapeAssets';
+import {
+  COLLISION_MASK,
+  ExternalVehicleFootprint,
+  WorldCollisionRegistry,
+  clampWorldPlayablePosition,
+  evaluateWorldGroundY,
+} from '../world/worldCollision';
 
 export type PlayerLocomotionState = 'idle' | 'walk' | 'sprint' | 'jump';
 
@@ -81,6 +87,8 @@ export class PlayerController {
     cameraYaw: number;
     colliders: readonly ColliderBox[];
     vehicleCircles: readonly PlayerObstacleCircle[];
+    worldCollision?: WorldCollisionRegistry;
+    vehicleFootprints?: readonly ExternalVehicleFootprint[];
     onFootstep?: (sprinting: boolean) => void;
     onJump?: () => void;
   }): void {
@@ -152,33 +160,98 @@ export class PlayerController {
       this.grounded = true;
     }
 
-    // Horizontal motion + collisions (unchanged physics source of truth)
-    const nextX = this.x + this.vx * dt;
-    const nextZ = this.z + this.vz * dt;
+    // Horizontal motion + substepped collisions against central registry & vehicle OBBs
     const playerRadius = 0.48;
+    const totalDispX = this.vx * dt;
+    const totalDispZ = this.vz * dt;
+    const dispLen = Math.hypot(totalDispX, totalDispZ);
+    const substeps = Math.max(1, Math.min(6, Math.ceil(dispLen / 0.32)));
+    const stepDx = totalDispX / substeps;
+    const stepDz = totalDispZ / substeps;
 
-    const boxRes = resolveCircleVsBoxes(nextX, nextZ, playerRadius, params.colliders);
-    let rx = boxRes.x;
-    let rz = boxRes.z;
+    let rx = this.x;
+    let rz = this.z;
 
-    // Resolve against solid parked/moving vehicles
-    for (let i = 0; i < params.vehicleCircles.length; i++) {
-      const vc = params.vehicleCircles[i];
-      const dx = rx - vc.x;
-      const dz = rz - vc.z;
-      const minDist = playerRadius + vc.radius;
-      const dSq = dx * dx + dz * dz;
-      if (dSq < minDist * minDist && dSq > 1e-6) {
-        const d = Math.sqrt(dSq);
-        const push = minDist - d;
-        rx += (dx / d) * push;
-        rz += (dz / d) * push;
+    for (let s = 0; s < substeps; s++) {
+      rx += stepDx;
+      rz += stepDz;
+
+      if (params.worldCollision) {
+        const res = params.worldCollision.resolveCircle(rx, rz, playerRadius, COLLISION_MASK.PLAYER);
+        rx = res.x;
+        rz = res.z;
+      } else {
+        const boxRes = resolveCircleVsBoxes(rx, rz, playerRadius, params.colliders);
+        rx = boxRes.x;
+        rz = boxRes.z;
       }
+
+      // Resolve against oriented vehicle footprints if supplied, else legacy circle approximations
+      if (params.vehicleFootprints && params.vehicleFootprints.length > 0) {
+        for (let i = 0; i < params.vehicleFootprints.length; i++) {
+          const vf = params.vehicleFootprints[i];
+          const dx = rx - vf.x;
+          const dz = rz - vf.z;
+          const cos = Math.cos(vf.heading);
+          const sin = Math.sin(vf.heading);
+          const lx = dx * cos - dz * sin;
+          const lz = dx * sin + dz * cos;
+          const clx = Math.max(-vf.halfW, Math.min(lx, vf.halfW));
+          const clz = Math.max(-vf.halfD, Math.min(lz, vf.halfD));
+          const ox = lx - clx;
+          const oz = lz - clz;
+          const dSq = ox * ox + oz * oz;
+          if (dSq < playerRadius * playerRadius) {
+            let nlx = 0;
+            let nlz = 0;
+            let pen = 0;
+            if (dSq > 1e-8) {
+              const d = Math.sqrt(dSq);
+              nlx = ox / d;
+              nlz = oz / d;
+              pen = playerRadius - d;
+            } else {
+              const dSideX = vf.halfW - Math.abs(lx);
+              const dSideZ = vf.halfD - Math.abs(lz);
+              if (dSideX < dSideZ) {
+                nlx = lx >= 0 ? 1 : -1;
+                pen = dSideX + playerRadius;
+              } else {
+                nlz = lz >= 0 ? 1 : -1;
+                pen = dSideZ + playerRadius;
+              }
+            }
+            const wx = nlx * cos + nlz * sin;
+            const wz = -nlx * sin + nlz * cos;
+            rx += wx * pen;
+            rz += wz * pen;
+          }
+        }
+      } else {
+        for (let i = 0; i < params.vehicleCircles.length; i++) {
+          const vc = params.vehicleCircles[i];
+          const dx = rx - vc.x;
+          const dz = rz - vc.z;
+          const minDist = playerRadius + vc.radius;
+          const dSq = dx * dx + dz * dz;
+          if (dSq < minDist * minDist && dSq > 1e-6) {
+            const d = Math.sqrt(dSq);
+            const push = minDist - d;
+            rx += (dx / d) * push;
+            rz += (dz / d) * push;
+          }
+        }
+      }
+
+      const island = params.worldCollision
+        ? clampWorldPlayablePosition(rx, rz, playerRadius, 'player')
+        : clampToPlayableIsland(rx, rz, playerRadius);
+      rx = island.x;
+      rz = island.z;
     }
 
-    const island = clampToPlayableIsland(rx, rz, playerRadius);
-    this.x = island.x;
-    this.z = island.z;
+    this.x = rx;
+    this.z = rz;
 
     // Facing smoothly toward velocity direction without snapping
     const prevHeading = this.heading;
@@ -221,7 +294,7 @@ export class PlayerController {
   }
 
   private syncMesh(): void {
-    const surfaceY = evaluateStreetscapeGroundY(this.x, this.z);
+    const surfaceY = evaluateWorldGroundY(this.x, this.z);
     this.root.position.set(this.x, surfaceY, this.z);
     this.rig.bodyRig.position.y = this.y;
     this.rig.bodyRig.rotation.y = this.heading;

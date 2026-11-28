@@ -1,0 +1,987 @@
+# PHASE 2E-3.5 — COMPLETE WORLD COLLISION, VEHICLE CONTACT & PEDESTRIAN TRAVERSAL INTEGRITY
+
+You are working on MINI VICE CITY, an existing React + TypeScript + Three.js open-world driving game.
+
+This is a dedicated gameplay physics and world-interaction correction phase.
+
+The visual environment has undergone substantial upgrades across Phase 2D and Phases 2E-1 through 2E-4. However, live gameplay inspection has revealed that several visible environmental objects do not behave like physically solid objects.
+
+The protagonist and vehicles can visibly overlap or pass through objects such as trees, streetlights, benches, traffic vehicles and coastal structures.
+
+The goal is to make the environment physically believable:
+
+**Solid objects must actually obstruct movement. Walkable surfaces must remain accessible. Vehicles must collide reliably. Pedestrians must navigate around obstacles.**
+
+Work directly on the actual project files in Google AI Studio Build mode. Inspect the current source, make real code changes, run automated tests and verify the changes using live gameplay.
+
+Do not simply explain the solution or paste code in the chat.
+
+---
+
+# 1. Current completed project state — preserve everything
+
+The following development work has already been completed.
+
+### Phase 2D — Five architectural districts
+
+- Downtown skyscrapers and Vice Tower.
+- Ocean Drive Art Deco hotels.
+- Coral Heights residential architecture.
+- Neon Mile entertainment venues.
+- Industrial Harbour warehouse architecture.
+
+### Phase 2E-1 — Tropical vegetation
+
+- Four deterministic palm species.
+- All 27 existing palm placements.
+- Coral Heights park broadleaf trees.
+
+### Phase 2E-2 — Beach, shoreline, surf, boardwalk and marina pier
+
+- Procedural beach sand and dry-to-wet transitions.
+- Organic animated surf foam.
+- Shallow-to-deep ocean water.
+- Wooden Ocean Drive boardwalk.
+- Marina Overlook Pier.
+- Timber railings, pilings, mooring cleats and ropes.
+- Five beach-access ramps.
+- Three rinse-shower posts.
+- Four beach-access markers.
+- Lifeguard towers.
+
+### Phase 2E-3 — Roads, sidewalks and street furniture
+
+- Existing road network and crosswalks.
+- Nine raised city-block sidewalks.
+- Beveled curbs and curb ramps.
+- Tactile warning surfaces.
+- Road markings and manholes.
+- Benches, waste bins, street signs, bus-stop signs, bollards, hydrants and utility boxes.
+- Upgraded streetlights and traffic signals.
+- `evaluateStreetscapeGroundY()` for terrain elevation.
+
+### Phase 2E-4 — Harbour, marina and district decorations
+
+- Industrial Harbour cargo clusters.
+- Dockside equipment and machinery.
+- Static forklift and pallet tug.
+- Three moored watercraft with catenary mooring lines.
+- Navigation buoys.
+- Marina safety equipment, life-ring pedestals and slip signage.
+- District-specific outdoor decorations and landscaping across all five districts.
+
+**All of these completed assets must remain preserved. Do not delete, simplify, reposition or replace them to hide collision problems.**
+
+Before editing, inspect the current project and identify every newly created Phase 2E-4 file and its integration points. Do not rely on assumed filenames.
+
+---
+
+# 2. First perform a complete collision-system audit
+
+Inspect the current implementations of:
+
+- `src/game/types.ts`
+- `src/game/core/math.ts`
+- `src/game/core/gameEngine.ts`
+- `src/game/world/cityData.ts`
+- `src/game/world/cityBuilder.ts`
+- `src/game/player/playerController.ts`
+- `src/game/vehicles/vehiclePhysics.ts`
+- `src/game/traffic/trafficSystem.ts`
+- `src/game/pedestrians/pedestrianSystem.ts`
+- `src/game/world/streetscapeAssets.ts`
+- `src/game/world/coastalShorelineAssets.ts`
+- `src/game/world/palmTreeAssets.ts`
+- All actual new Phase 2E-4 asset modules.
+- `src/game/core/rules.test.ts`
+
+Trace the complete flow of:
+
+1. Object placement.
+2. Collision-shape creation.
+3. Collision registration.
+4. Static obstacle detection.
+5. Player movement resolution.
+6. Player vehicle movement resolution.
+7. AI traffic obstacle detection.
+8. Parked vehicle collision.
+9. Pedestrian obstacle avoidance.
+10. Ground-height evaluation.
+11. Island and shoreline boundary handling.
+12. Resource cleanup.
+
+Identify why visible objects are not physically represented in the current gameplay collision system.
+
+Do not assume visual meshes automatically generate physics or collision bodies.
+
+---
+
+# 3. Create a centralized world collision registry
+
+Implement a reusable, deterministic collision architecture.
+
+A dedicated module is preferred:
+
+`src/game/world/worldCollision.ts`
+
+The collision architecture should separate visual rendering from physical collision representation.
+
+Create collision primitives suitable for the existing city:
+
+- Circle colliders for tree trunks, poles and cylindrical objects.
+- Axis-aligned boxes for rectangular furniture and structures.
+- Oriented boxes for rotated equipment and rectangular props.
+- Capsule or segment-like colliders for appropriate narrow barriers and railings.
+- Suitable compound footprints for large assets that cannot be represented accurately by a single circle or box.
+
+Every collision shape should have:
+
+- Stable unique identifier.
+- World-space position.
+- Relevant dimensions and orientation.
+- Collision category.
+- Relevant entity interaction flags.
+
+Use different interaction categories where appropriate:
+
+- `player`
+- `drivable_vehicle`
+- `traffic_vehicle`
+- `pedestrian`
+
+The actual interface names may differ, but the behaviour must be clear and consistent.
+
+### Architecture requirements
+
+1. Create collision data from actual generated asset placements and transforms.
+2. Do not estimate object positions independently from their visual meshes.
+3. Generate collision records alongside the corresponding asset placement wherever practical.
+4. Aggregate the collision records into the world collision registry.
+5. Expose the registry through a suitable `BuiltCityWorld` or gameplay-world interface.
+6. Register existing building and container collision data exactly once.
+7. Avoid duplicated colliders when integrating older and newer asset modules.
+8. Use a fast broadphase to filter nearby obstacles before detailed collision resolution.
+9. Keep collision calculations deterministic.
+10. Avoid expensive raycasts against every rendered mesh each simulation frame.
+
+The collision registry should become the reliable source of truth for movement and obstacle interactions.
+
+Do not create a second competing collision system that different gameplay modules use inconsistently.
+
+---
+
+# 4. Static world collision coverage — every relevant asset phase
+
+Audit all completed asset modules and register physically solid objects.
+
+## A. Trees and tropical vegetation
+
+Cover:
+
+- All 27 Phase 2E-1 palm trunks.
+- All Coral Heights park broadleaf tree trunks.
+- Any large solid tree trunks introduced in Phase 2E-4 landscaping.
+
+Important:
+
+- Use actual trunk radii and world transforms.
+- Do not use entire palm canopies as collision bodies.
+- Do not block movement with leaves or fronds.
+- Keep accessible walking space around the trunks.
+- Ensure trees block both the on-foot player and vehicles where appropriate.
+
+## B. Street infrastructure
+
+Cover:
+
+- Streetlight poles.
+- Traffic-signal poles.
+- Street-name signposts.
+- Bus-stop posts.
+- Utility boxes.
+- Fire hydrants.
+- Bollards.
+- Other solid roadside structures.
+
+Use accurate, appropriately sized collision footprints.
+
+Do not create giant invisible cylinders around relatively thin poles.
+
+## C. Phase 2E-3 street furniture
+
+Cover relevant solid components of:
+
+- Benches.
+- Seating assemblies.
+- Public waste bins.
+- Large planters.
+- Street furniture bases.
+- Other substantial decorative objects.
+
+For compound objects such as benches, use an appropriate combined footprint instead of treating every tiny decorative detail as a separate obstacle.
+
+## D. Phase 2E-4 district outdoor decorations
+
+Inspect the actual newly added decorative assets in every district.
+
+Evaluate:
+
+- Large concrete planters.
+- Decorative sculptures.
+- Raised garden borders.
+- Outdoor seating arrangements.
+- Metal screens.
+- Entrance structures.
+- Landscaping containers.
+- Large garden objects.
+
+Solid structural parts must block the player and appropriate vehicle types.
+
+Soft flowers, low grass, small shrubs and decorative foliage should generally remain passable unless their actual geometry and height justify an obstacle.
+
+Do not make the entire vegetation system solid.
+
+## E. Industrial Harbour cargo environment
+
+This is a mandatory new collision audit.
+
+Inspect actual transforms and footprints of the Phase 2E-4 harbour assets.
+
+Register appropriate collision shapes for:
+
+- Wooden cargo crates.
+- Freight boxes.
+- Stacked cargo.
+- Shipping pallets where physically substantial.
+- Cable reels.
+- Pipe bundles.
+- Industrial equipment.
+- Dockside machinery.
+- Forklift.
+- Pallet tug.
+- Other large stationary yard machinery.
+- Large protective dockside structures.
+- Substantial industrial equipment racks.
+
+The existing containers and warehouse architecture must remain registered exactly once.
+
+### Forklift and pallet tug
+
+These are static environmental vehicles, not drivable gameplay vehicles.
+
+They must physically block the protagonist.
+
+They should also obstruct the player vehicle if positioned in an accessible driving area.
+
+Use realistic footprints that include their bodies and relevant solid protrusions, such as forklift forks where appropriate.
+
+Do not give them excessively large collision boxes.
+
+Preserve their existing locations and appearances.
+
+### Cargo-placement safety
+
+Collision geometry must not accidentally close existing warehouse loading-bay access or create invisible walls through the freight yard.
+
+Do not obstruct loading-bay openings more than the actual cargo or machinery physically does.
+
+## F. Industrial Harbour cranes and dock structures
+
+Preserve collision protection for:
+
+- Gantry crane legs.
+- Other substantial crane supports.
+- Structural steel components.
+- Warehouse loading structures.
+- Large dockside protective equipment.
+
+Use efficient collision approximations for large structures.
+
+Do not create a collider for every tiny bolt or decorative steel detail.
+
+## G. Marina watercraft and maritime structures
+
+Inspect the three Phase 2E-4 moored watercraft.
+
+Treat them as actual physical objects, not merely decorative meshes.
+
+Where the hull or equipment is reachable from the pier, create an appropriately shaped collision footprint.
+
+Include relevant accessible solid details:
+
+- Hull.
+- Large protruding structure.
+- Mooring-side equipment.
+- Accessible vessel attachment structures.
+
+Do not allow the player to walk through a visible boat hull when standing on a nearby accessible pier surface.
+
+However:
+
+- Do not create a giant collider covering the surrounding water.
+- Do not block the Marina Pier entrance.
+- Do not block the boardwalk.
+- Do not make inaccessible watercraft areas generate invisible walking walls.
+
+### Mooring ropes
+
+Inspect the three catenary mooring lines.
+
+Do not create oversized invisible walls around thin ropes.
+
+Use a collision segment or small capsule only where a rope actually crosses an accessible pedestrian path at a meaningful physical height.
+
+Ropes hanging over open water should not block normal walking routes.
+
+### Navigation buoys
+
+Navigation buoys located in water must not create artificial land obstacles.
+
+Water should remain inaccessible through the water-boundary system rather than through giant buoy collision radii.
+
+However, any buoy or marker mounted on an accessible solid platform should have appropriate collision handling.
+
+### Life-ring pedestals and marina signage
+
+The accessible physical pedestal and sign structures must obstruct the player at realistic footprints.
+
+Do not use their lettering, decals or flat sign faces as unnecessary collision bodies.
+
+## H. Phase 2E-2 coastal structures
+
+Cover:
+
+- Boardwalk guardrail posts.
+- Boardwalk guardrail rails.
+- Marina Pier guardrail posts.
+- Marina Pier perimeter rails.
+- Beach rinse-shower posts.
+- Beach-access marker posts.
+- Lifeguard tower structural legs.
+- Other substantial coastal structures.
+
+The actual geometry and transform data in `coastalShorelineAssets.ts` must be inspected before registering collisions.
+
+---
+
+# 5. Boardwalk and beach access must remain fully traversable
+
+Inspect the existing boardwalk geometry and its openings.
+
+Preserve the five designated beach-access positions:
+
+`[-96, -56, -16, 24, 64]`
+
+Also preserve:
+
+- The five existing timber beach-access ramps.
+- The shower locations.
+- The beach-access marker locations.
+- The open western boardwalk-to-pier connection.
+- The existing boardwalk footprint.
+- All existing pedestrian walking routes.
+
+### Boardwalk guardrails
+
+The guardrails must physically obstruct the player.
+
+However, use individual segments with deliberate openings.
+
+Do not use a single continuous rectangular collider across the entire boardwalk edge.
+
+The player must be able to:
+
+- Walk along the promenade.
+- Approach each access ramp.
+- Pass through the corresponding guardrail opening.
+- Walk down the beach-access ramps.
+- Enter the beach.
+- Walk along the permitted beach area.
+- Return to the boardwalk.
+
+Verify that the collision boundaries match the actual open bays.
+
+---
+
+# 6. Critical fix: Full Marina Pier traversal and water boundary
+
+This must receive special attention.
+
+The current Marina Overlook Pier is approximately:
+
+- Center: `(136, 0.25, 96)`
+- Width: `38m`
+- Depth: `12m`
+- Deck top: approximately `0.475m`
+- Approximate X extent: `117..155`
+- Approximate Z extent: `90..102`
+
+The previous general playable-island X boundary does not cover the whole pier.
+
+Also, the existing terrain-height evaluator must be inspected because the boardwalk and raised sidewalks use special ground-height logic.
+
+### Required solution
+
+Implement controlled pier traversal without globally expanding the playable island.
+
+The allowed walkable region should include:
+
+1. Existing main island terrain.
+2. Existing road surfaces.
+3. Existing nine sidewalk loops.
+4. Existing boardwalk.
+5. Existing beach-access ramps.
+6. Existing intended beach walking area.
+7. The actual Marina Pier deck.
+8. Its real western access ramp.
+
+The player must not be able to walk into open water simply because the pier has a special boundary extension.
+
+### Marina Pier requirements
+
+- Enter from the open west-side connection.
+- Walk across the complete pier length.
+- Remain correctly grounded on the deck.
+- Be stopped by the north perimeter rail.
+- Be stopped by the south perimeter rail.
+- Be stopped by the east perimeter rail.
+- Never fall or walk through the outer pier edges.
+- Never escape sideways into the Atlantic.
+- Preserve the open west entrance.
+
+Do not create an invisible wall across the western entrance.
+
+### Correct ground elevation
+
+Update the existing ground-height system, especially `evaluateStreetscapeGroundY()` or its successor.
+
+Use actual world-space geometry placements for:
+
+- Road level.
+- Raised sidewalks.
+- Corner ramps.
+- Boardwalk deck.
+- Boardwalk-to-pier entrance transition.
+- Marina Pier deck.
+- Beach-access ramps.
+- Permitted beach surfaces.
+
+The character's feet and contact shadow should remain correctly grounded.
+
+There must not be abrupt vertical steps between the boardwalk, entrance ramp and pier deck.
+
+### Water boundary
+
+The player must not be able to walk indefinitely across the visual ocean surface.
+
+Use the actual shoreline contour and existing beach/ocean geometry to determine the permitted land and waterfront walking regions.
+
+Do not use a crude straight invisible wall across the beach.
+
+Keep the shoreline natural and preserve all beach-access routes.
+
+---
+
+# 7. Make on-foot player collision reliable
+
+Update `playerController.ts` and the collision helpers.
+
+The current player collision radius is approximately `0.48m`.
+
+Preserve comfortable player movement while preventing pass-through.
+
+The player must:
+
+- Stop before colliding with solid obstacles.
+- Slide naturally along walls and long obstacles.
+- Move around trees and poles.
+- Avoid benches and street furniture.
+- Be stopped by boardwalk rails.
+- Be stopped by pier rails.
+- Remain able to pass through intended openings and ramps.
+
+Use proper collision resolution rather than visually hiding objects when approached.
+
+### Robust movement resolution
+
+Inspect the existing `resolveCircleVsBoxes()` implementation.
+
+If adding multiple shape types, extend the collision architecture cleanly.
+
+Ensure:
+
+- Circle-versus-circle resolution.
+- Circle-versus-axis-aligned-box resolution.
+- Circle-versus-oriented-box resolution.
+- Circle-versus-segment or capsule resolution where needed.
+- Reliable handling when the player is already overlapping a collider.
+- Stable sliding along obstacles.
+- No repeated jitter.
+- No zero-distance division errors.
+
+Use substeps or swept collision handling where necessary to avoid tunnelling during fast sprinting or jumping movement.
+
+Do not make the player feel locked in place near every environmental detail.
+
+Keep harmless ground details non-collidable:
+
+- Road paint.
+- Tactile pads.
+- Manhole covers.
+- Drain grates.
+- Flat floor textures.
+- Beach sand.
+- Grass and small decorative foliage.
+
+---
+
+# 8. Vehicle-to-world collision and reliable car contacts
+
+Inspect `vehiclePhysics.ts` and `gameEngine.ts`.
+
+The player vehicle should interact correctly with:
+
+- Buildings.
+- Shipping containers.
+- Palm trunks.
+- Park tree trunks where relevant.
+- Streetlights.
+- Traffic-signal poles.
+- Fire hydrants.
+- Large benches and furniture.
+- Utility equipment.
+- Industrial cargo.
+- Forklift.
+- Pallet tug.
+- Other physically substantial props.
+- Marina structures where the car can physically reach them.
+
+### Vehicle footprint handling
+
+Do not rely only on a small center-point collision test.
+
+Consider the actual vehicle's length, width and heading.
+
+For rotated vehicle bodies, use an appropriate oriented footprint or another reliable approximation.
+
+Use swept or substepped collision detection if needed at high speeds.
+
+### Parked drivable vehicles
+
+Check all entries in `GameEngine.vehicles`.
+
+The active vehicle must not collide against itself.
+
+It must resolve contact with other parked vehicles using their actual physical dimensions.
+
+### AI traffic vehicles
+
+Resolve collision with the existing AI traffic cars.
+
+Do not allow major vehicle-body interpenetration.
+
+Maintain existing vehicle-to-traffic gameplay and impact effects.
+
+### Collision response requirements
+
+A vehicle approaching an obstacle must:
+
+- Detect the obstacle before substantial visual overlap.
+- Receive positional correction.
+- Lose the appropriate velocity component directed into the obstacle.
+- Preserve tangential sliding movement where appropriate.
+- Produce existing impact feedback where relevant.
+- Avoid teleporting.
+- Avoid repeated vibration or jitter.
+
+The current traffic collision response must be reviewed carefully because a small fixed position nudge is not adequate for reliable separation.
+
+Keep acceleration, reverse, steering, brakes, grip and drifting behaviour intact.
+
+### AI traffic behaviour
+
+AI traffic must not routinely pass through:
+
+- Other AI traffic vehicles.
+- Parked player vehicles.
+- The player's active vehicle.
+- Solid static roadside objects.
+
+Use collision detection, braking or yielding where appropriate.
+
+Preserve the existing:
+
+- Lane-following logic.
+- Intersection turning.
+- Traffic-light obedience.
+- Existing road directions.
+- Traffic count.
+
+Do not create another full physics engine.
+
+---
+
+# 9. Pedestrian obstacle avoidance
+
+Inspect `pedestrianSystem.ts`.
+
+Pedestrians must not routinely walk through:
+
+- Tree trunks.
+- Benches.
+- Waste bins.
+- Street signs.
+- Utility boxes.
+- Solid decorative planters.
+- Harbour equipment.
+- Other large accessible obstacles.
+
+Add lightweight collision resolution or obstacle steering.
+
+Preserve:
+
+- Existing pedestrian count.
+- Existing sidewalk loops.
+- Walking animations.
+- Idle pauses.
+- Fleeing behaviour around fast vehicles.
+- District placement.
+
+Pedestrians should choose a nearby unobstructed route or gently move around obstacles.
+
+Avoid permanent sticking, endless oscillation or sudden teleportation.
+
+Do not let pedestrian avoidance force them onto active vehicle lanes or through closed boardwalk railings.
+
+---
+
+# 10. Collision categories and realistic interaction rules
+
+Not every visible object needs every collision category.
+
+Define sensible object interaction rules.
+
+Examples:
+
+| Object | Player | Vehicles | Pedestrians |
+|---|---|---|---|
+| Building | Block | Block | Block |
+| Palm trunk | Block | Block | Block |
+| Palm leaves | Pass | Pass | Pass |
+| Streetlight pole | Block | Block | Block |
+| Bench | Block | Block where accessible | Avoid |
+| Public bin | Block | Block where accessible | Avoid |
+| Road markings | Pass | Pass | Pass |
+| Sidewalk paving | Walkable | Not an obstacle | Walkable |
+| Curb ramp | Walkable | Ground surface | Walkable |
+| Boardwalk railing | Block | Block if reachable | Block |
+| Pier railing | Block | Block if reachable | Block |
+| Cargo crates | Block | Block | Avoid |
+| Forklift | Block | Block | Avoid |
+| Pallet tug | Block | Block | Avoid |
+| Boat hull | Block if accessible from pier | Block only if physically reachable | Avoid if accessible |
+| Mooring rope | Only where it crosses accessible space | Usually pass | Only where physically obstructive |
+| Water buoy | No land collider in inaccessible water | No land collider in inaccessible water | No land collider in inaccessible water |
+| Flowers and low grass | Pass | Pass | Pass |
+| Large sculpture | Block | Block where accessible | Avoid |
+
+Use these as behavioural guidelines, not as a substitute for inspecting actual object geometry.
+
+---
+
+# 11. Static object and dynamic object collision consistency
+
+Ensure all gameplay systems use the same central collision data.
+
+Do not allow:
+
+- The player to collide with buildings but ignore streetlights.
+- Vehicles to collide with buildings but ignore trees.
+- Pedestrians to use a completely unrelated obstacle map.
+- The Marina Pier to be walkable in rendering but inaccessible in movement.
+- A collision shape to exist visually without being registered with gameplay.
+
+If necessary, create separate filtered views of the same central world-collision registry for each entity type.
+
+Avoid building independent collider lists with inconsistent positions.
+
+Ensure newly generated Phase 2E-4 asset transforms are represented correctly.
+
+---
+
+# 12. Performance and stability
+
+Requirements:
+
+- Precompute static world collision shapes.
+- Reuse static collision data.
+- Use broadphase spatial filtering.
+- Avoid per-frame allocation of large collision arrays.
+- Avoid Three.js raycasting against every mesh on every movement tick.
+- Keep collision math deterministic.
+- Handle zero-distance contacts safely.
+- Prevent unstable overlapping-collider loops.
+- Use suitable maximum movement substeps.
+- Keep the system lightweight for browser execution.
+
+Do not increase real-time lighting or rendering costs.
+
+Do not modify the post-processing or WebGL context stability architecture.
+
+---
+
+# 13. Automated tests — actual behaviour, not just collider existence
+
+Update:
+
+`src/game/core/rules.test.ts`
+
+Add meaningful unit and integration tests.
+
+At minimum, verify:
+
+### Static world collision
+
+1. Player cannot walk through a palm trunk.
+2. Player cannot walk through a park tree trunk.
+3. Player cannot walk through a streetlight pole.
+4. Player cannot walk through a traffic-signal pole.
+5. Player cannot walk through a bench.
+6. Player cannot walk through a public waste bin.
+7. Player cannot walk through a fire hydrant.
+8. Player cannot walk through a street sign.
+9. Player cannot walk through a large planter or sculpture.
+10. Player cannot walk through an industrial cargo crate.
+11. Player cannot walk through the forklift.
+12. Player cannot walk through the pallet tug.
+
+### Coastal structures
+
+13. Player cannot walk through a closed boardwalk guardrail.
+14. Player can pass through all five designated beach-access openings.
+15. Player can travel down the existing beach-access ramps.
+16. Player can access the Marina Pier through its open western entrance.
+17. Player can traverse the full Marina Pier.
+18. Player cannot exit through its north, south or east guardrails.
+19. Player cannot walk indefinitely into open ocean.
+20. Accessible vessel hulls obstruct the player appropriately.
+21. Inaccessible navigation buoys do not create artificial land barriers.
+
+### Dynamic vehicle collision
+
+22. Player vehicle cannot pass through a palm trunk.
+23. Player vehicle cannot pass through a streetlight pole.
+24. Player vehicle cannot pass through substantial static harbour equipment.
+25. Player vehicle cannot substantially overlap a parked drivable vehicle.
+26. Player vehicle cannot substantially overlap AI traffic.
+27. AI traffic correctly reacts to nearby solid obstacles where applicable.
+28. Collision resolution stays stable under repeated contact.
+
+### Ground and character movement
+
+29. Player is correctly grounded on raised sidewalks.
+30. Player is correctly grounded on ramps.
+31. Player is correctly grounded on the boardwalk.
+32. Player is correctly grounded on the full Marina Pier.
+33. Ground-height transitions are continuous at the entrance ramp.
+34. Pedestrians avoid important solid obstacles.
+35. Pedestrians remain on intended pedestrian routes.
+
+### Regression and lifecycle
+
+36. Collision generation is deterministic.
+37. All existing building and container collisions remain intact.
+38. No duplicate collision records are generated.
+39. No invalid or non-finite collision dimensions are generated.
+40. All earlier Phase 2D, 2E-1, 2E-2, 2E-3 and 2E-4 tests continue to pass.
+41. `world.dispose()` remains safe.
+
+Use actual world-generated collision data in integration tests.
+
+Do not merely test that a collider appears in an array. Simulate movement into obstacles and prove that the resulting movement is blocked or resolved.
+
+Do not remove or weaken any existing test.
+
+---
+
+# 14. Two-round live browser gameplay verification
+
+Use the actual preview and real browser gameplay.
+
+Do not rely only on headless unit tests.
+
+## Round 1 — Direct object collision and traversal tests
+
+Use the protagonist to walk directly toward:
+
+- A palm trunk.
+- A Coral Heights park tree.
+- A streetlight pole.
+- A street sign.
+- A bench.
+- A waste bin.
+- A hydrant.
+- A Phase 2E-4 planter or sculpture.
+- A cargo crate.
+- A forklift.
+- A pallet tug.
+- A boardwalk railing.
+- A Marina Pier railing.
+- A reachable boat hull or vessel attachment.
+
+Confirm that solid objects actually stop the player.
+
+Then test:
+
+- Every one of the five beach-access openings.
+- Every corresponding beach-access ramp.
+- Boardwalk-to-pier western entrance.
+- Full pier traversal from west to east.
+- The north, south and east pier guardrails.
+- The permitted beach walking region.
+- The boundary where land transitions to water.
+
+Record actual findings and correct problems before the second round.
+
+## Round 1 — Vehicle collision tests
+
+Use the drivable vehicle to approach:
+
+- Palm trunk.
+- Streetlight pole.
+- Fire hydrant or substantial street prop.
+- Cargo cluster.
+- Forklift.
+- Pallet tug.
+- Parked drivable vehicle.
+- AI traffic vehicle.
+- Other reachable solid obstacle.
+
+Check actual body separation after contact.
+
+No substantial car-body intersection should occur.
+
+Test low-speed contact and moderate-speed contact.
+
+Check that the car does not get stuck, teleport or bounce unnaturally.
+
+## Round 2 — Full gameplay regression
+
+Inspect and play through:
+
+- Downtown Vice.
+- Ocean Drive.
+- Coral Heights.
+- Neon Mile.
+- Industrial Harbour.
+- Ocean Drive beach and boardwalk.
+- Marina Pier.
+- Marina vessels and their mooring structures.
+
+Test:
+
+- Normal walking.
+- Sprinting.
+- Jumping.
+- Walking into walls.
+- Walking around objects.
+- Vehicle acceleration.
+- Reverse.
+- Braking.
+- Steering.
+- Drifting.
+- Vehicle-to-vehicle contact.
+- Pedestrian interaction.
+
+Repeat visual checks under:
+
+- Bright afternoon.
+- Golden hour.
+- Neon night.
+- Rainy weather.
+
+Also verify normal gameplay startup and `?autostart=1`.
+
+Inspect the browser console.
+
+Make sure the new collision system does not create visual glitches, stuck NPCs or excessive performance loss.
+
+Do not claim any collision test passed unless it was actually performed.
+
+---
+
+# 15. Strict preservation requirements
+
+Keep all existing completed systems intact:
+
+- All five Phase 2D architecture modules.
+- All 27 Phase 2E-1 palm placements and species.
+- All six Coral Heights broadleaf trees.
+- Phase 2E-2 sand, shoreline, surf foam and shallow water.
+- Phase 2E-2 boardwalk and Marina Pier.
+- All five beach-access ramps and existing openings.
+- All Phase 2E-3 roads, sidewalks, curbs, ramps, road markings and street furniture.
+- Phase 2E-4 industrial cargo environment.
+- Phase 2E-4 forklift and pallet tug.
+- All three Phase 2E-4 moored watercraft and their existing mooring lines.
+- Navigation buoys and marina safety assets.
+- All five districts' Phase 2E-4 outdoor decorations.
+- Existing traffic vehicles and traffic signals.
+- Existing pedestrian count and behaviours.
+- Existing mission system and save system.
+- Existing player and vehicle models.
+- Existing ocean, sky, weather and day/night systems.
+- Previous rendering-stability fixes.
+
+Do not modify asset positions to hide collision issues.
+
+Do not replace detailed assets with simpler meshes.
+
+Do not delete any existing Phase 2E-4 objects.
+
+Only make the minimum changes necessary for collision and traversal integration.
+
+---
+
+# 16. Final validation
+
+Run:
+
+- `npm run lint`
+- `npm test`
+- `npm run build`
+
+Also run the project's existing direct test command if required.
+
+Fix failures before reporting completion.
+
+Inspect Git changes to ensure only intended files were modified.
+
+Clean up temporary debugging code and test-only browser captures.
+
+## Final report
+
+Provide:
+
+1. Root causes of the original pass-through problems.
+2. Files created and modified.
+3. Collision architecture implemented.
+4. Actual static object categories covered.
+5. New Phase 2E-4 collision coverage.
+6. Player collision improvements.
+7. Vehicle-to-vehicle and vehicle-to-world improvements.
+8. Pedestrian avoidance improvements.
+9. Full boardwalk and Marina Pier traversal changes.
+10. Ground-height and shoreline-boundary corrections.
+11. Automated test coverage and exact result.
+12. TypeScript/lint result.
+13. Production build result.
+14. Round 1 and Round 2 browser verification details.
+15. Known limitations.
+16. GitHub commit and CI status, only if genuinely published.
+
+Do not report collision coverage based only on the presence of a visible mesh or a registered collider.
+
+Demonstrate actual movement blocking and correct traversal.
+
+**Stop after Phase 2E-3.5. Do not automatically begin another phase.**

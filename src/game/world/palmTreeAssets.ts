@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { TreeSpec } from './cityData';
+import { COLLISION_MASK, WorldCollisionRegistry } from './worldCollision';
 
 export type PalmSpecies = 'coconut' | 'royal' | 'sabal' | 'compact_tropical';
 
@@ -97,6 +98,7 @@ export interface PalmTreeAssetsContext {
   root: THREE.Group;
   disposables: Array<{ dispose: () => void }>;
   windTimeUniform?: { value: number };
+  collision?: WorldCollisionRegistry;
 }
 
 // =========================================================================
@@ -1745,6 +1747,7 @@ export function buildPalmTreeAssets(
 
     const trunkBuild = trunkBuilds[sp];
     const crownBuild = crownBuilds[sp];
+    const trunkParams = getTrunkParams(sp);
     const trunkMat = sp === 'royal' ? smoothRoyalTrunkMat : roughBarkMat;
 
     const trunkInst = new THREE.InstancedMesh(trunkBuild.geometry, trunkMat, list.length);
@@ -1755,6 +1758,18 @@ export function buildPalmTreeAssets(
     for (let i = 0; i < list.length; i++) {
       const p = list[i];
       const h = hashPosition(p.x, p.z, 91);
+
+      ctx.collision?.addCollider({
+        kind: 'circle',
+        id: `palm_${sp}_${i}`,
+        category: 'tree',
+        x: p.x,
+        z: p.z,
+        radius: trunkParams.baseRadius * p.scale * 0.9,
+        minY: 0,
+        maxY: trunkParams.height * p.scale,
+        mask: COLLISION_MASK.ALL,
+      });
 
       // Exact preserved TreeSpec world transform (x, z, lean, rotY, scale)
       treeDummy.position.set(p.x, 0, p.z);

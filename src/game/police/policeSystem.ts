@@ -9,6 +9,14 @@ import {
   dist2D,
   resolveCircleVsBoxes,
 } from '../core/math';
+import {
+  COLLISION_MASK,
+  ExternalVehicleFootprint,
+  WorldCollisionRegistry,
+  clampWorldPlayablePosition,
+  evaluateWorldGroundY,
+  getVehicleCollisionExtents,
+} from '../world/worldCollision';
 
 export interface WantedState {
   stars: number; // 0..5
@@ -202,6 +210,25 @@ export class PoliceSystem {
     return res;
   }
 
+  public getVehicleFootprints(): ExternalVehicleFootprint[] {
+    const ext = getVehicleCollisionExtents(VEHICLE_CATALOG.vcpd_interceptor);
+    const out: ExternalVehicleFootprint[] = [];
+    for (let i = 0; i < this.units.length; i++) {
+      const u = this.units[i];
+      if (!u.active) continue;
+      out.push({
+        id: `police_${i}`,
+        x: u.x,
+        z: u.z,
+        heading: u.heading,
+        halfW: ext.halfW,
+        halfD: ext.halfD,
+        speed: u.speed,
+      });
+    }
+    return out;
+  }
+
   public update(params: {
     dt: number;
     playerX: number;
@@ -210,6 +237,7 @@ export class PoliceSystem {
     playerSpeed: number;
     nightFactor: number;
     colliders: readonly ColliderBox[];
+    worldCollision?: WorldCollisionRegistry;
   }): { escapedStars: number; busted: boolean; rammedPlayer: boolean } {
     const dt = Math.min(params.dt, 0.05);
     this.lightFlashTime += dt * 11;
@@ -280,14 +308,31 @@ export class PoliceSystem {
       let nx = u.x + fx * u.speed * dt;
       let nz = u.z + fz * u.speed * dt;
 
-      // Resolve against buildings and slide cleanly around corners
-      const col = resolveCircleVsBoxes(nx, nz, 2.05, params.colliders);
-      if (col.hit) {
-        nx = col.x;
-        nz = col.z;
-        u.speed *= 0.65;
-        // Nudge heading along wall tangent so cruisers don't get pinned
-        u.heading += u.flankSide * 0.85 * dt * 4;
+      // Resolve against all static world colliders and slide cleanly around corners
+      if (params.worldCollision) {
+        const spec = VEHICLE_CATALOG.vcpd_interceptor;
+        const col = params.worldCollision.resolveVehicleHull(
+          nx,
+          nz,
+          u.heading,
+          spec.width,
+          spec.length,
+          COLLISION_MASK.DRIVABLE_VEHICLE,
+        );
+        if (col.hit) {
+          nx = col.x;
+          nz = col.z;
+          u.speed *= 0.65;
+          u.heading += u.flankSide * 0.85 * dt * 4;
+        }
+      } else {
+        const col = resolveCircleVsBoxes(nx, nz, 2.05, params.colliders);
+        if (col.hit) {
+          nx = col.x;
+          nz = col.z;
+          u.speed *= 0.65;
+          u.heading += u.flankSide * 0.85 * dt * 4;
+        }
       }
 
       // Separate from other cruisers
@@ -315,12 +360,14 @@ export class PoliceSystem {
         rammedPlayer = true;
       }
 
-      const clamped = clampToPlayableIsland(nx, nz, 2.2);
+      const clamped = params.worldCollision
+        ? clampWorldPlayablePosition(nx, nz, 1.0, 'vehicle')
+        : clampToPlayableIsland(nx, nz, 2.2);
       u.x = clamped.x;
       u.z = clamped.z;
 
       // Update visual rig + alternating siren lightbar
-      u.rig.root.position.set(u.x, 0, u.z);
+      u.rig.root.position.set(u.x, evaluateWorldGroundY(u.x, u.z), u.z);
       u.rig.root.rotation.y = u.heading;
       const spin = (u.speed / 0.34) * dt;
       for (let w = 0; w < u.rig.wheels.length; w++) {

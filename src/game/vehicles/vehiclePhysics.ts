@@ -1,5 +1,11 @@
 import { ColliderBox, VehicleSpec } from '../types';
 import { clamp, clampToPlayableIsland, resolveCircleVsBoxes } from '../core/math';
+import {
+  COLLISION_MASK,
+  ExternalVehicleFootprint,
+  WorldCollisionRegistry,
+  clampWorldPlayablePosition,
+} from '../world/worldCollision';
 
 export interface VehicleBodyState {
   x: number;
@@ -16,6 +22,13 @@ export interface VehicleBodyState {
   reversing: boolean;
   handbrake: boolean;
   impactSpeed: number; // >0 if collided this step
+  hitExternalVehicleId?: string | null;
+}
+
+export interface StepVehiclePhysicsOptions {
+  worldCollision?: WorldCollisionRegistry;
+  externalVehicles?: readonly ExternalVehicleFootprint[];
+  selfVehicleId?: string;
 }
 
 export interface VehicleControlInput {
@@ -41,6 +54,7 @@ export function createInitialVehicleState(x: number, z: number, heading: number)
     reversing: false,
     handbrake: false,
     impactSpeed: 0,
+    hitExternalVehicleId: null,
   };
 }
 
@@ -57,6 +71,7 @@ export function stepVehiclePhysics(
   dt: number,
   colliders: readonly ColliderBox[],
   wetRoadFactor: number = 0, // 0 = dry, 1 = wet rain
+  options?: StepVehiclePhysicsOptions,
 ): VehicleBodyState {
   const safeDt = Math.min(dt, 0.05);
   const fx = -Math.sin(state.heading);
@@ -157,37 +172,91 @@ export function stepVehiclePhysics(
   let vx = nfx * forwardVel + nrx * lateralVel;
   let vz = nfz * forwardVel + nrz * lateralVel;
 
-  let nextX = state.x + vx * safeDt;
-  let nextZ = state.z + vz * safeDt;
+  let nextX = state.x;
+  let nextZ = state.z;
   let impactSpeed = 0;
+  let hitExternalVehicleId: string | null = null;
 
-  // Collision against static city boxes + island perimeter
-  const colRadius = Math.max(spec.width * 0.52, spec.length * 0.36);
-  const res = resolveCircleVsBoxes(nextX, nextZ, colRadius, colliders);
-  if (res.hit) {
-    nextX = res.x;
-    nextZ = res.z;
-    const vn = vx * res.normalX + vz * res.normalZ;
-    if (vn < 0) {
-      impactSpeed = Math.abs(vn);
-      // Slide along wall with slight bounce
-      const restitution = 0.25;
-      vx -= (1 + restitution) * vn * res.normalX;
-      vz -= (1 + restitution) * vn * res.normalZ;
-      vx *= 0.82;
-      vz *= 0.82;
-      forwardVel = vx * nfx + vz * nfz;
+  if (options?.worldCollision) {
+    const worldCol = options.worldCollision;
+    const totalDisp = Math.hypot(vx * safeDt, vz * safeDt);
+    const substeps = Math.max(1, Math.min(6, Math.ceil(totalDisp / 0.42)));
+    const subDt = safeDt / substeps;
+    const boundRadius = Math.min(spec.width, spec.length) * 0.48;
+
+    for (let s = 0; s < substeps; s++) {
+      nextX += vx * subDt;
+      nextZ += vz * subDt;
+
+      const res = worldCol.resolveVehicleHull(
+        nextX,
+        nextZ,
+        nextHeading,
+        spec.width,
+        spec.length,
+        COLLISION_MASK.DRIVABLE_VEHICLE,
+        options.externalVehicles,
+        options.selfVehicleId,
+      );
+      if (res.hit) {
+        nextX = res.x;
+        nextZ = res.z;
+        if (res.hitExternalVehicleId) {
+          hitExternalVehicleId = res.hitExternalVehicleId;
+        }
+        const vn = vx * res.normalX + vz * res.normalZ;
+        if (vn < 0) {
+          impactSpeed = Math.max(impactSpeed, Math.abs(vn));
+          const restitution = res.hitExternalVehicleId ? 0.22 : 0.16;
+          vx -= (1 + restitution) * vn * res.normalX;
+          vz -= (1 + restitution) * vn * res.normalZ;
+          vx *= 0.84;
+          vz *= 0.84;
+          forwardVel = vx * nfx + vz * nfz;
+        }
+      }
+
+      const island = clampWorldPlayablePosition(nextX, nextZ, boundRadius, 'vehicle');
+      if (island.clamped) {
+        nextX = island.x;
+        nextZ = island.z;
+        impactSpeed = Math.max(impactSpeed, Math.abs(forwardVel) * 0.5);
+        vx *= 0.45;
+        vz *= 0.45;
+        forwardVel *= 0.45;
+      }
     }
-  }
+  } else {
+    nextX = state.x + vx * safeDt;
+    nextZ = state.z + vz * safeDt;
 
-  const island = clampToPlayableIsland(nextX, nextZ, colRadius);
-  if (island.clamped) {
-    nextX = island.x;
-    nextZ = island.z;
-    impactSpeed = Math.max(impactSpeed, Math.abs(forwardVel) * 0.5);
-    vx *= 0.4;
-    vz *= 0.4;
-    forwardVel *= 0.4;
+    // Legacy circle-vs-box path preserved when WorldCollisionRegistry is omitted
+    const colRadius = Math.max(spec.width * 0.52, spec.length * 0.36);
+    const res = resolveCircleVsBoxes(nextX, nextZ, colRadius, colliders);
+    if (res.hit) {
+      nextX = res.x;
+      nextZ = res.z;
+      const vn = vx * res.normalX + vz * res.normalZ;
+      if (vn < 0) {
+        impactSpeed = Math.abs(vn);
+        const restitution = 0.25;
+        vx -= (1 + restitution) * vn * res.normalX;
+        vz -= (1 + restitution) * vn * res.normalZ;
+        vx *= 0.82;
+        vz *= 0.82;
+        forwardVel = vx * nfx + vz * nfz;
+      }
+    }
+
+    const island = clampToPlayableIsland(nextX, nextZ, colRadius);
+    if (island.clamped) {
+      nextX = island.x;
+      nextZ = island.z;
+      impactSpeed = Math.max(impactSpeed, Math.abs(forwardVel) * 0.5);
+      vx *= 0.4;
+      vz *= 0.4;
+      forwardVel *= 0.4;
+    }
   }
 
   // Suspension pitch (squat under accel, dive under braking) & roll (lean in turns)
@@ -215,6 +284,7 @@ export function stepVehiclePhysics(
     reversing,
     handbrake: input.handbrake,
     impactSpeed,
+    hitExternalVehicleId,
   };
 }
 

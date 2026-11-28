@@ -54,6 +54,10 @@ import {
   buildDistrictOutdoorAssets,
   DistrictOutdoorStats,
 } from './districtOutdoorAssets';
+import {
+  COLLISION_MASK,
+  WorldCollisionRegistry,
+} from './worldCollision';
 
 export interface TrafficSignalVisual {
   intersectionX: number;
@@ -102,6 +106,7 @@ export interface BuiltCityWorld {
   streetscapeStats: StreetscapeStats;
   harbourEnvironmentStats: HarbourEnvironmentStats;
   districtOutdoorStats: DistrictOutdoorStats;
+  collision: WorldCollisionRegistry;
   dispose: () => void;
 }
 
@@ -152,6 +157,73 @@ export function buildCityWorld(
   const neonTrimMaterials: THREE.MeshStandardMaterial[] = [];
   const environmentMeshesForCamera: THREE.Object3D[] = [];
   const trafficSignals: TrafficSignalVisual[] = [];
+  const collision = new WorldCollisionRegistry();
+
+  // Register base city buildings & shipping containers once in central registry
+  for (const c of layout.colliders) {
+    collision.addCollider({
+      kind: 'aabb',
+      id: c.id,
+      category: c.id.startsWith('container_') ? 'container' : 'building',
+      minX: c.minX,
+      maxX: c.maxX,
+      minZ: c.minZ,
+      maxZ: c.maxZ,
+      minY: 0,
+      maxY: c.height,
+      mask: COLLISION_MASK.ALL,
+    });
+  }
+
+  // Register Harbour warehouse loading dock pads & west cold-plant mechanical pad
+  collision.addCollider({
+    kind: 'aabb',
+    id: 'harbour_wh_1_dock',
+    category: 'building',
+    minX: -81.2,
+    maxX: -62.8,
+    minZ: 58.5,
+    maxZ: 60.45,
+    minY: 0,
+    maxY: 1.5,
+    mask: COLLISION_MASK.ALL,
+  });
+  collision.addCollider({
+    kind: 'aabb',
+    id: 'harbour_wh_2_dock',
+    category: 'building',
+    minX: -59.2,
+    maxX: -44.8,
+    minZ: 65.15,
+    maxZ: 67.0,
+    minY: 0,
+    maxY: 1.5,
+    mask: COLLISION_MASK.ALL,
+  });
+  collision.addCollider({
+    kind: 'aabb',
+    id: 'west_harbour_1_dock',
+    category: 'building',
+    minX: -110.0,
+    maxX: -108.3,
+    minZ: 7.8,
+    maxZ: 28.2,
+    minY: 0,
+    maxY: 1.5,
+    mask: COLLISION_MASK.ALL,
+  });
+  collision.addCollider({
+    kind: 'aabb',
+    id: 'west_harbour_1_cold_pad',
+    category: 'building',
+    minX: -127.65,
+    maxX: -126.0,
+    minZ: 11.5,
+    maxZ: 22.1,
+    minY: 0,
+    maxY: 3.0,
+    mask: COLLISION_MASK.ALL,
+  });
 
   // -------------------------------------------------------
   // 1. EXTENDED COASTAL OCEAN & ISLAND TERRAIN (No Void!)
@@ -364,6 +436,7 @@ export function buildCityWorld(
     oceanUniforms,
     disposables,
     maxAnisotropy: textures.sandMap.anisotropy || 4,
+    collision,
   });
   const coastalShorelineStats = coastalAssets.stats;
 
@@ -384,6 +457,43 @@ export function buildCityWorld(
   const swWest = new THREE.Mesh(swWGeo, seawallMat);
   swWest.position.set(-139, 0.42, 0);
   root.add(swNorth, swSouth, swWest);
+
+  collision.addCollider({
+    kind: 'aabb',
+    id: 'seawall_north',
+    category: 'seawall',
+    minX: -141,
+    maxX: 133,
+    minZ: -137.6,
+    maxZ: -136.4,
+    minY: 0,
+    maxY: 0.9,
+    mask: COLLISION_MASK.ALL,
+  });
+  collision.addCollider({
+    kind: 'aabb',
+    id: 'seawall_south',
+    category: 'seawall',
+    minX: -141,
+    maxX: 133,
+    minZ: 136.4,
+    maxZ: 137.6,
+    minY: 0,
+    maxY: 0.9,
+    mask: COLLISION_MASK.ALL,
+  });
+  collision.addCollider({
+    kind: 'aabb',
+    id: 'seawall_west',
+    category: 'seawall',
+    minX: -139.6,
+    maxX: -138.4,
+    minZ: -137,
+    maxZ: 137,
+    minY: 0,
+    maxY: 0.9,
+    mask: COLLISION_MASK.ALL,
+  });
 
   // Distant coastal islands on the horizon for panoramic realism
   const distantIsleGeo = new THREE.ConeGeometry(48, 12, 7);
@@ -550,6 +660,7 @@ export function buildCityWorld(
     disposables,
     roadWetnessUniform,
     maxAnisotropy: textures.asphaltMap.anisotropy || 4,
+    collision,
   });
   const streetscapeStats = streetscapeAssets.stats;
 
@@ -592,6 +703,17 @@ export function buildCityWorld(
   fBowl.position.y = 2.2;
   fountainGroup.add(fBasin, fWater, fSpire, fBowl);
   root.add(fountainGroup);
+  collision.addCollider({
+    kind: 'circle',
+    id: 'park_fountain',
+    category: 'park_fountain',
+    x: -64,
+    z: -56,
+    radius: 4.55,
+    minY: 0,
+    maxY: 2.5,
+    mask: COLLISION_MASK.ALL,
+  });
 
   // -------------------------------------------------------
   // 4. COMPOSITE ARCHITECTURAL BUILDINGS (All 5 Districts)
@@ -949,11 +1071,24 @@ export function buildCityWorld(
       [-4, 4],
       [4, 4],
     ];
-    for (const [lx, lz] of legOffsets) {
+    for (let li = 0; li < legOffsets.length; li++) {
+      const [lx, lz] = legOffsets[li];
       const leg = new THREE.Mesh(unitBoxGeo, craneYellowMat);
       leg.scale.set(0.85, 22, 0.85);
       leg.position.set(lx, 11, lz);
       crane.add(leg);
+      collision.addCollider({
+        kind: 'aabb',
+        id: `crane_${cz}_leg_${li}`,
+        category: 'crane_leg',
+        minX: -124 + lx - 0.45,
+        maxX: -124 + lx + 0.45,
+        minZ: cz + lz - 0.45,
+        maxZ: cz + lz + 0.45,
+        minY: 0,
+        maxY: 22,
+        mask: COLLISION_MASK.ALL,
+      });
     }
     const boom = new THREE.Mesh(unitBoxGeo, craneYellowMat);
     boom.scale.set(28, 1.8, 3.2);
@@ -983,6 +1118,18 @@ export function buildCityWorld(
     roof.position.y = 4.95;
     lg.add(stilts, cabin, roof);
     root.add(lg);
+    collision.addCollider({
+      kind: 'aabb',
+      id: `lifeguard_tower_${lz}`,
+      category: 'coastal_structure',
+      minX: 128.55,
+      maxX: 131.45,
+      minZ: lz - 1.45,
+      maxZ: lz + 1.45,
+      minY: 0,
+      maxY: 5.2,
+      mask: COLLISION_MASK.ALL,
+    });
   }
 
   // -------------------------------------------------------
@@ -997,6 +1144,7 @@ export function buildCityWorld(
     root,
     disposables,
     windTimeUniform: oceanUniforms.uTime,
+    collision,
   });
 
   // Park Broadleaf Trees (Coral Heights — preserved untouched)
@@ -1007,7 +1155,7 @@ export function buildCityWorld(
   const parkCanopyMat = new THREE.MeshStandardMaterial({ color: 0x2f7d47, roughness: 0.82 });
   disposables.push(parkTrunkGeo, parkTrunkMat, parkCanopyGeo, parkCanopyMat);
 
-  for (const pt of parkTrees) {
+  parkTrees.forEach((pt, idx) => {
     const g = new THREE.Group();
     g.position.set(pt.x, 0.14, pt.z);
     g.scale.setScalar(pt.scale);
@@ -1019,7 +1167,19 @@ export function buildCityWorld(
     c2.position.set(1.1, 5.4, 0.6);
     g.add(t, c1, c2);
     root.add(g);
-  }
+
+    collision.addCollider({
+      kind: 'circle',
+      id: `park_tree_${idx}`,
+      category: 'tree',
+      x: pt.x,
+      z: pt.z,
+      radius: 0.34 * pt.scale,
+      minY: 0,
+      maxY: 3.6 * pt.scale,
+      mask: COLLISION_MASK.ALL,
+    });
+  });
 
   // -------------------------------------------------------
   // 7. INSTANCED STREETLIGHTS + TRAFFIC LIGHT POLES (Upgraded Phase 2E-3 Assemblies)
@@ -1062,6 +1222,17 @@ export function buildCityWorld(
     poleInst.setMatrixAt(idx, dummy.matrix);
     armInst.setMatrixAt(idx, dummy.matrix);
     bulbInst.setMatrixAt(idx, dummy.matrix);
+    collision.addCollider({
+      kind: 'circle',
+      id: `streetlight_${idx}`,
+      category: 'pole',
+      x: sl.x,
+      z: sl.z,
+      radius: 0.24,
+      minY: 0,
+      maxY: 6.5,
+      mask: COLLISION_MASK.ALL,
+    });
   });
   poleInst.instanceMatrix.needsUpdate = true;
   armInst.instanceMatrix.needsUpdate = true;
@@ -1129,6 +1300,17 @@ export function buildCityWorld(
       post.name = `traffic_signal_${inter.id}_${isNS ? 'ns' : 'ew'}`;
       post.position.set(cx, 0, cz);
       root.add(post);
+      collision.addCollider({
+        kind: 'circle',
+        id: `traffic_pole_${inter.id}_${isNS ? 'ns' : 'ew'}`,
+        category: 'pole',
+        x: cx,
+        z: cz,
+        radius: 0.26,
+        minY: 0,
+        maxY: 6.5,
+        mask: COLLISION_MASK.ALL,
+      });
     }
 
     trafficSignals.push({
@@ -1152,6 +1334,7 @@ export function buildCityWorld(
     stormDarknessUniform: oceanUniforms.uStormDarkness,
     nightFactorUniform: oceanUniforms.uNightFactor,
     maxAnisotropy: textures.warehouseMap.anisotropy || 4,
+    collision,
   });
 
   const districtOutdoorStats = buildDistrictOutdoorAssets({
@@ -1160,6 +1343,7 @@ export function buildCityWorld(
     disposables,
     extraExclusions: harbourEnvironmentStats.propFootprints,
     maxAnisotropy: textures.sidewalkMap.anisotropy || 4,
+    collision,
   });
 
   return {
@@ -1186,7 +1370,9 @@ export function buildCityWorld(
     streetscapeStats,
     harbourEnvironmentStats,
     districtOutdoorStats,
+    collision,
     dispose: () => {
+      collision.clear();
       for (const d of disposables) d.dispose();
     },
   };

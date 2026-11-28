@@ -16,13 +16,18 @@ import {
 } from '../types';
 import {
   DISTRICT_NAMES,
-  clampToPlayableIsland,
   dist2D,
   formatTimeHours,
   getDistrictAt,
   getTimePhaseName,
-  resolveCircleVsBoxes,
 } from './math';
+import {
+  COLLISION_MASK,
+  ExternalVehicleFootprint,
+  clampWorldPlayablePosition,
+  evaluateWorldGroundY,
+  getVehicleCollisionExtents,
+} from '../world/worldCollision';
 import { InputManager } from './input';
 import {
   clearSaveData,
@@ -156,6 +161,7 @@ export class GameEngine {
   private vehicles: DrivableVehicleEntity[] = [];
   private activeVehicle: DrivableVehicleEntity | null = null;
   private nearbyVehicle: DrivableVehicleEntity | null = null;
+  private readonly pooledVehicleFootprints: ExternalVehicleFootprint[] = [];
 
   private gameState: GameState = GameState.Title;
   private saveData: SaveData;
@@ -402,11 +408,38 @@ export class GameEngine {
       const spec = VEHICLE_CATALOG[p.specId];
       const rig = createVehicleMesh(spec, this.textures.contactShadowMap);
       const body = createInitialVehicleState(p.x, p.z, p.heading);
-      rig.root.position.set(body.x, 0, body.z);
+      rig.root.position.set(body.x, evaluateWorldGroundY(body.x, body.z), body.z);
       rig.root.rotation.y = body.heading;
       this.scene.add(rig.root);
       this.vehicles.push({ instanceId: p.id, spec, rig, body });
     }
+  }
+
+  private collectVehicleFootprints(): ExternalVehicleFootprint[] {
+    const out = this.pooledVehicleFootprints;
+    out.length = 0;
+    for (let i = 0; i < this.vehicles.length; i++) {
+      const v = this.vehicles[i];
+      const ext = getVehicleCollisionExtents(v.spec);
+      out.push({
+        id: v.instanceId,
+        x: v.body.x,
+        z: v.body.z,
+        heading: v.body.heading,
+        halfW: ext.halfW,
+        halfD: ext.halfD,
+        speed: v.body.speed,
+      });
+    }
+    const trafficFps = this.traffic.getVehicleFootprints();
+    for (let i = 0; i < trafficFps.length; i++) {
+      out.push(trafficFps[i]);
+    }
+    const policeFps = this.police.getVehicleFootprints();
+    for (let i = 0; i < policeFps.length; i++) {
+      out.push(policeFps[i]);
+    }
+    return out;
   }
 
   // -------------------------------------------------------
@@ -534,10 +567,15 @@ export class GameEngine {
     // Find clear curb offset near player
     const spawnX = px + Math.cos(heading) * 4.2;
     const spawnZ = pz - Math.sin(heading) * 4.2;
-    const resolved = resolveCircleVsBoxes(spawnX, spawnZ, 2.2, this.layout.colliders);
-    const clamped = clampToPlayableIsland(resolved.x, resolved.z, 2.2);
+    const resolved = this.world.collision.resolveCircle(
+      spawnX,
+      spawnZ,
+      2.2,
+      COLLISION_MASK.DRIVABLE_VEHICLE,
+    );
+    const clamped = clampWorldPlayablePosition(resolved.x, resolved.z, 2.2, 'vehicle');
     targetVeh.body = createInitialVehicleState(clamped.x, clamped.z, heading);
-    targetVeh.rig.root.position.set(clamped.x, 0, clamped.z);
+    targetVeh.rig.root.position.set(clamped.x, evaluateWorldGroundY(clamped.x, clamped.z), clamped.z);
     targetVeh.rig.root.rotation.y = heading;
 
     this.persistNow();
@@ -655,12 +693,12 @@ export class GameEngine {
       );
       if (starterCar) {
         starterCar.body = createInitialVehicleState(90.4, 46.5, 0);
-        starterCar.rig.root.position.set(90.4, 0, 46.5);
+        starterCar.rig.root.position.set(90.4, evaluateWorldGroundY(90.4, 46.5), 46.5);
         starterCar.rig.root.rotation.y = 0;
       }
       this.cameraRig.snapToGameplay(
         this.player.x,
-        0,
+        evaluateWorldGroundY(this.player.x, this.player.z),
         this.player.z,
         this.layout.playerSpawn.yaw,
       );
@@ -674,18 +712,24 @@ export class GameEngine {
         const startHeading = cp0
           ? Math.atan2(-(cp0.x - sx), -(cp0.z - sz))
           : 0;
+        const groundY = evaluateWorldGroundY(sx, sz);
         starterCar.body = createInitialVehicleState(sx, sz, startHeading);
-        starterCar.rig.root.position.set(sx, 0, sz);
+        starterCar.rig.root.position.set(sx, groundY, sz);
         starterCar.rig.root.rotation.y = startHeading;
         this.activeVehicle = starterCar;
         this.player.setVisible(false);
         this.player.setPosition(sx, sz, startHeading);
-        this.cameraRig.snapToGameplay(sx, 0, sz, startHeading);
+        this.cameraRig.snapToGameplay(sx, groundY, sz, startHeading);
       } else if (def) {
         this.activeVehicle = null;
         this.player.setVisible(true);
         this.player.setPosition(def.startPos.x, def.startPos.z, 0);
-        this.cameraRig.snapToGameplay(def.startPos.x, 0, def.startPos.z, 0);
+        this.cameraRig.snapToGameplay(
+          def.startPos.x,
+          evaluateWorldGroundY(def.startPos.x, def.startPos.z),
+          def.startPos.z,
+          0,
+        );
       }
     }
 
@@ -752,8 +796,8 @@ export class GameEngine {
     // Place character safely beside driver's left door
     const leftX = v.body.x - Math.cos(v.body.heading) * (v.spec.width * 0.5 + 1.05);
     const leftZ = v.body.z + Math.sin(v.body.heading) * (v.spec.width * 0.5 + 1.05);
-    const col = resolveCircleVsBoxes(leftX, leftZ, 0.52, this.layout.colliders);
-    const clamped = clampToPlayableIsland(col.x, col.z, 0.52);
+    const col = this.world.collision.resolveCircle(leftX, leftZ, 0.52, COLLISION_MASK.PLAYER);
+    const clamped = clampWorldPlayablePosition(col.x, col.z, 0.52, 'player');
 
     // Gently bring car to halt when exiting
     v.body.vx *= 0.25;
@@ -835,8 +879,25 @@ export class GameEngine {
     if (this.gameState === GameState.Title) {
       this.cameraRig.updateTitleTour(dt);
       this.timeWeather.update(dt, 60, 0, this.world);
-      this.traffic.update(dt, 999, 999, this.timeWeather.nightFactor, this.world.trafficSignals);
-      this.pedestrians.update(dt, 999, 999, false, 0);
+      const titleFootprints = this.collectVehicleFootprints();
+      this.traffic.update(
+        dt,
+        999,
+        999,
+        this.timeWeather.nightFactor,
+        this.world.trafficSignals,
+        this.world.collision,
+        titleFootprints,
+      );
+      this.pedestrians.update(
+        dt,
+        999,
+        999,
+        false,
+        0,
+        this.world.collision,
+        titleFootprints,
+      );
       this.sound.updateContinuous({
         dt,
         inVehicle: false,
@@ -967,6 +1028,7 @@ export class GameEngine {
 
     let throttleActive = false;
     let brakingActive = false;
+    const allFootprints = this.collectVehicleFootprints();
 
     if (this.activeVehicle) {
       // DRIVING SIMULATION
@@ -982,6 +1044,7 @@ export class GameEngine {
 
       const prevX = v.body.x;
       const prevZ = v.body.z;
+      const prevSpeed = Math.abs(v.body.speed);
       v.body = stepVehiclePhysics(
         v.body,
         v.spec,
@@ -989,25 +1052,26 @@ export class GameEngine {
         dt,
         this.layout.colliders,
         this.timeWeather.rainAmount,
+        {
+          worldCollision: this.world.collision,
+          externalVehicles: allFootprints,
+          selfVehicleId: v.instanceId,
+        },
       );
 
       // Track distance driven stat
       this.saveData.stats.distanceDrivenKm +=
         Math.hypot(v.body.x - prevX, v.body.z - prevZ) / 1000;
 
-      // Collide against AI traffic cars
-      const trafficHit = this.traffic.checkCollisionWithPlayerVehicle(
-        v.body.x,
-        v.body.z,
-        v.spec.width * 0.56,
-      );
-      if (trafficHit.hit) {
-        const hitSpd = Math.abs(v.body.speed);
-        v.body.x += trafficHit.nx * 0.45;
-        v.body.z += trafficHit.nz * 0.45;
-        v.body.vx *= 0.45;
-        v.body.vz *= 0.45;
-        v.body.speed *= 0.45;
+      // Handle OBB traffic vehicle impact response & wanted heat
+      if (v.body.hitExternalVehicleId?.startsWith('traffic_')) {
+        const hitSpd = Math.max(v.body.impactSpeed, prevSpeed);
+        this.traffic.resolveImpactFromPlayer(
+          v.body.hitExternalVehicleId,
+          -Math.sin(v.body.heading),
+          -Math.cos(v.body.heading),
+          hitSpd,
+        );
         v.body.impactSpeed = Math.max(v.body.impactSpeed, hitSpd);
 
         // Hitting traffic at speed raises police heat!
@@ -1075,6 +1139,8 @@ export class GameEngine {
         cameraYaw: this.cameraRig.yaw,
         colliders: this.layout.colliders,
         vehicleCircles,
+        worldCollision: this.world.collision,
+        vehicleFootprints: allFootprints,
         onFootstep: (s) => this.sound.playFootstep(s),
         onJump: () => this.sound.playJump(),
       });
@@ -1096,10 +1162,15 @@ export class GameEngine {
           dt,
           this.layout.colliders,
           this.timeWeather.rainAmount,
+          {
+            worldCollision: this.world.collision,
+            externalVehicles: allFootprints,
+            selfVehicleId: v.instanceId,
+          },
         );
       }
 
-      v.rig.root.position.set(v.body.x, 0, v.body.z);
+      v.rig.root.position.set(v.body.x, evaluateWorldGroundY(v.body.x, v.body.z), v.body.z);
       v.rig.root.rotation.y = v.body.heading;
       v.rig.bodyGroup.rotation.x = v.body.pitch;
       v.rig.bodyGroup.rotation.z = v.body.roll;
@@ -1128,8 +1199,9 @@ export class GameEngine {
 
     // Update focus position & camera
     const focusX = this.activeVehicle ? this.activeVehicle.body.x : this.player.x;
-    const focusY = this.activeVehicle ? 0 : this.player.y;
     const focusZ = this.activeVehicle ? this.activeVehicle.body.z : this.player.z;
+    const focusGroundY = evaluateWorldGroundY(focusX, focusZ);
+    const focusY = this.activeVehicle ? focusGroundY : focusGroundY + this.player.y;
     const focusHeading = this.activeVehicle ? this.activeVehicle.body.heading : this.player.heading;
     const currentSpeed = this.activeVehicle ? this.activeVehicle.body.speed : 0;
 
@@ -1148,9 +1220,20 @@ export class GameEngine {
       environmentMeshes: this.world.environmentMeshesForCamera,
     });
 
+    // Refresh vehicle footprints after player/vehicle movement for AI systems
+    const updatedFootprints = this.collectVehicleFootprints();
+
     // Update living city systems
     this.timeWeather.update(dt, focusX, focusZ, this.world, focusHeading, currentSpeed);
-    this.traffic.update(dt, focusX, focusZ, nightFactor, this.world.trafficSignals);
+    this.traffic.update(
+      dt,
+      focusX,
+      focusZ,
+      nightFactor,
+      this.world.trafficSignals,
+      this.world.collision,
+      updatedFootprints,
+    );
 
     const startledPed = this.pedestrians.update(
       dt,
@@ -1158,6 +1241,8 @@ export class GameEngine {
       focusZ,
       this.activeVehicle !== null,
       currentSpeed,
+      this.world.collision,
+      updatedFootprints,
     );
     if (startledPed && this.infractionCooldown <= 0) {
       this.infractionCooldown = 4.0;
@@ -1176,6 +1261,7 @@ export class GameEngine {
       playerSpeed: currentSpeed,
       nightFactor,
       colliders: this.layout.colliders,
+      worldCollision: this.world.collision,
     });
 
     if (policeRes.rammedPlayer) {

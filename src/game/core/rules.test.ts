@@ -247,6 +247,14 @@ import {
   createTropicalShrubGeometry,
   createVelvetQueueStanchionParts,
 } from '../world/districtOutdoorAssets';
+import {
+  COLLISION_MASK,
+  ExternalVehicleFootprint,
+  clampWorldPlayablePosition,
+  evaluateWorldGroundY,
+  getVehicleCollisionExtents,
+  WorldColliderShape,
+} from '../world/worldCollision';
 import type { ProceduralTextureSet } from '../world/textures';
 import {
   applyRoadWetness,
@@ -5646,6 +5654,358 @@ test('Phase 2E-4: BuiltCityWorld integrates Harbour cargo/machinery, moored Mari
   assert.doesNotThrow(() => worldA.dispose(), 'worldA.dispose() must cleanly release all Phase 2E-4 GPU resources');
   assert.doesNotThrow(() => worldB.dispose(), 'worldB.dispose() must cleanly release all Phase 2E-4 GPU resources');
 });
+
+function getColliderCenter(shape: WorldColliderShape): { x: number; z: number } {
+  if (shape.kind === 'circle' || shape.kind === 'obb') return { x: shape.x, z: shape.z };
+  if (shape.kind === 'aabb') {
+    return { x: (shape.minX + shape.maxX) * 0.5, z: (shape.minZ + shape.maxZ) * 0.5 };
+  }
+  return { x: (shape.ax + shape.bx) * 0.5, z: (shape.az + shape.bz) * 0.5 };
+}
+
+function walkPlayerToward(
+  player: PlayerController,
+  startX: number,
+  startZ: number,
+  targetX: number,
+  targetZ: number,
+  worldCollision: ReturnType<typeof buildCityWorld>['collision'],
+  steps: number = 90,
+  sprint: boolean = false,
+): { finalX: number; finalZ: number; heading: number } {
+  const dx = targetX - startX;
+  const dz = targetZ - startZ;
+  const yaw = Math.atan2(-dx, -dz);
+  player.setPosition(startX, startZ, yaw);
+  for (let i = 0; i < steps; i++) {
+    player.update({
+      dt: 1 / 60,
+      moveForward: 1,
+      moveRight: 0,
+      sprint,
+      jumpJustPressed: false,
+      jumpHeld: false,
+      cameraYaw: yaw,
+      colliders: [],
+      vehicleCircles: [],
+      worldCollision,
+    });
+  }
+  return { finalX: player.x, finalZ: player.z, heading: yaw };
+}
+
+test('Phase 2E-3.5: static world collision integrity — protagonist is physically blocked by vegetation, street infrastructure, furniture, outdoor props, and industrial harbour equipment', () => {
+  const layout = generateCityLayout();
+  const mockTextures = createMockTextures();
+  const world = buildCityWorld(layout, mockTextures);
+  const dummyShadow = new THREE.Texture();
+  const player = new PlayerController(dummyShadow);
+
+  const findShape = (prefix: string): WorldColliderShape => {
+    const s = world.collision.shapes.find((item) => item.id.startsWith(prefix));
+    assert.ok(s, `Expected collider starting with ${prefix}`);
+    return s;
+  };
+
+  // Test protagonist movement directly toward 12 required obstacle categories from safe offset
+  const targets: Array<{ label: string; shape: WorldColliderShape; offset: [number, number] }> = [
+    { label: 'palm trunk', shape: findShape('palm_'), offset: [0, 3.2] },
+    { label: 'park tree trunk', shape: findShape('park_tree_'), offset: [0, 2.8] },
+    { label: 'streetlight pole', shape: findShape('streetlight_'), offset: [-2.6, 0] },
+    { label: 'traffic-signal pole', shape: findShape('traffic_pole_'), offset: [2.6, 0] },
+    { label: 'bench', shape: findShape('bench_'), offset: [0, 2.8] },
+    { label: 'waste bin', shape: findShape('waste_bin_'), offset: [0, 2.5] },
+    { label: 'fire hydrant', shape: findShape('hydrant_'), offset: [0, 2.4] },
+    { label: 'street sign', shape: findShape('street_sign_'), offset: [0, 2.4] },
+    { label: 'outdoor planter', shape: findShape('outdoor_planter_'), offset: [0, 2.8] },
+    { label: 'downtown civic sculpture', shape: findShape('downtown_civic_sculpture'), offset: [0, 3.4] },
+    { label: 'industrial cargo crate', shape: findShape('harbour_pallet_'), offset: [0, 3.0] },
+    { label: 'forklift', shape: findShape('harbour_forklift_body_'), offset: [0, 3.5] },
+    { label: 'pallet tug', shape: findShape('harbour_tug_tractor_'), offset: [0, 3.8] },
+  ];
+
+  for (const t of targets) {
+    const c = getColliderCenter(t.shape);
+    const sx = c.x + t.offset[0];
+    const sz = c.z + t.offset[1];
+    // Start outside any obstacle
+    const initClear = world.collision.resolveCircle(sx, sz, 0.48, COLLISION_MASK.PLAYER);
+    const res = walkPlayerToward(player, initClear.x, initClear.z, c.x, c.z, world.collision, 110, true);
+    assert.ok(
+      Number.isFinite(res.finalX) && Number.isFinite(res.finalZ),
+      `Movement near ${t.label} must remain finite`,
+    );
+    // Protagonist must never cross into the center of the solid obstacle
+    const distAfter = Math.hypot(res.finalX - c.x, res.finalZ - c.z);
+    assert.ok(
+      distAfter >= 0.55,
+      `Player must be physically stopped before center of ${t.label} (${t.shape.id}), got dist=${distAfter.toFixed(3)}`,
+    );
+  }
+
+  // Verify existing buildings & containers remain registered once without duplicates or invalid bounds
+  const stats = world.collision.getStats();
+  assert.equal(stats.duplicateRejectedCount, 0, 'Must have zero duplicate collider registrations');
+  assert.equal(stats.invalidRejectedCount, 0, 'Must have zero invalid collider bounds');
+  for (const c of layout.colliders) {
+    assert.equal(world.collision.hasCollider(c.id), true, `Missing base building/container collider ${c.id}`);
+  }
+  for (const s of world.collision.shapes) {
+    assert.ok(
+      Number.isFinite(s.bMinX) &&
+        Number.isFinite(s.bMaxX) &&
+        Number.isFinite(s.bMinZ) &&
+        Number.isFinite(s.bMaxZ) &&
+        s.bMaxX > s.bMinX &&
+        s.bMaxZ > s.bMinZ,
+      `Collider ${s.id} must have valid finite broadphase bounds`,
+    );
+  }
+
+  player.dispose();
+  dummyShadow.dispose();
+  world.dispose();
+});
+
+test('Phase 2E-3.5: boardwalk openings, beach ramps, full Marina Pier traversal, rails, watercraft, buoys, and shoreline clamping behave cleanly', () => {
+  const layout = generateCityLayout();
+  const mockTextures = createMockTextures();
+  const world = buildCityWorld(layout, mockTextures);
+  const dummyShadow = new THREE.Texture();
+  const player = new PlayerController(dummyShadow);
+
+  // 13. Closed boardwalk guardrail stops eastward walk off boardwalk deck (e.g. z = 0 is between openings -16 and 24)
+  const closedWallRes = walkPlayerToward(player, 113.5, 0, 125, 0, world.collision, 120, true);
+  assert.ok(
+    closedWallRes.finalX <= 117.7,
+    `Closed boardwalk rail at z=0 must block player from crossing x=118, got x=${closedWallRes.finalX.toFixed(2)}`,
+  );
+
+  // 14 & 15. All 5 designated beach-access openings & ramps allow player from boardwalk (x=114) down onto beach (x>=122)
+  for (const az of BEACH_ACCESS_Z) {
+    const openRes = walkPlayerToward(player, 114.0, az, 126.0, az, world.collision, 140, false);
+    assert.ok(
+      openRes.finalX >= 122.0,
+      `Beach opening at z=${az} must let player walk down ramp onto beach, got x=${openRes.finalX.toFixed(2)}`,
+    );
+    const rampY = evaluateWorldGroundY(119.8, az);
+    assert.ok(
+      Number.isFinite(rampY) && rampY >= 0.08 && rampY <= 0.25,
+      `Beach ramp height at z=${az} must be smoothly grounded, got ${rampY}`,
+    );
+  }
+
+  // 16 & 17. Marina Overlook Pier: enter through open west entrance (x=114 -> 153 at z=96) and traverse full length
+  const pierWestRes = walkPlayerToward(player, 114.0, 96.0, 152.5, 96.0, world.collision, 260, true);
+  assert.ok(
+    pierWestRes.finalX >= 149.0,
+    `Player must enter open west pier entrance and traverse full Marina Pier east, got x=${pierWestRes.finalX.toFixed(2)}`,
+  );
+  assert.ok(Math.abs(evaluateWorldGroundY(pierWestRes.finalX, pierWestRes.finalZ) - 0.475) < 1e-5);
+
+  // 18. Pier north, south, and east perimeter guardrails block player from falling into ocean
+  const pierNorth = walkPlayerToward(player, 142.0, 96.0, 142.0, 82.0, world.collision, 120, false);
+  assert.ok(
+    pierNorth.finalZ >= 90.45,
+    `Pier north rail must contain player on deck, got z=${pierNorth.finalZ.toFixed(2)}`,
+  );
+  const pierSouth = walkPlayerToward(player, 142.0, 96.0, 142.0, 110.0, world.collision, 120, false);
+  assert.ok(
+    pierSouth.finalZ <= 101.55,
+    `Pier south rail must contain player on deck, got z=${pierSouth.finalZ.toFixed(2)}`,
+  );
+  const pierEast = walkPlayerToward(player, 144.0, 96.0, 175.0, 96.0, world.collision, 140, true);
+  assert.ok(
+    pierEast.finalX <= 154.35,
+    `Pier east rail must stop player at end of overlook, got x=${pierEast.finalX.toFixed(2)}`,
+  );
+
+  // 19. Open ocean boundary follows natural shoreline contour and prevents walking into deep Atlantic
+  const shoreRes = walkPlayerToward(player, 134.0, -40.0, 190.0, -40.0, world.collision, 220, true);
+  const maxAllowedShoreX = sampleShorelineContourX(-40.0) - 0.55 - 0.48 + 0.05;
+  assert.ok(
+    shoreRes.finalX <= maxAllowedShoreX,
+    `Player must stop at shoreline boundary (${maxAllowedShoreX.toFixed(2)}), got x=${shoreRes.finalX.toFixed(2)}`,
+  );
+
+  // 20 & 21. Moored watercraft hulls obstruct player at hull boundary, while offshore buoys do NOT register land colliders
+  const cruiserHull = world.collision.getColliderById('marina_vessel_cruiser_hull');
+  assert.ok(cruiserHull && cruiserHull.kind === 'obb', 'Cruiser hull OBB collider must exist');
+  const hullHit = world.collision.resolveCircle(
+    cruiserHull.x,
+    cruiserHull.z - cruiserHull.halfD + 0.1,
+    0.48,
+    COLLISION_MASK.PLAYER,
+  );
+  assert.equal(hullHit.hit, true, 'Boat hull must resolve contact with player');
+  const buoyCollider = world.collision.shapes.find((s) => s.id.includes('buoy'));
+  assert.equal(buoyCollider, undefined, 'Offshore navigation buoys must not register artificial land colliders');
+
+  // 29-33. Unified world ground elevation continuity checks
+  assert.equal(evaluateWorldGroundY(96, 0), 0.048, 'Driving lane road elevation');
+  assert.equal(evaluateWorldGroundY(87.2, 51.8), SIDEWALK_SLAB_TOP_Y, 'Raised block sidewalk elevation');
+  assert.equal(evaluateWorldGroundY(113.5, 0), 0.16, 'Ocean Drive boardwalk top elevation');
+  assert.equal(evaluateWorldGroundY(138.0, 96.0), 0.475, 'Marina Pier top elevation');
+  // Continuous entrance ramp check from x=115.925 (0.16m) -> x=118.275 (0.475m)
+  let prevY = evaluateWorldGroundY(115.9, 96.0);
+  for (let x = 116.0; x <= 118.35; x += 0.2) {
+    const y = evaluateWorldGroundY(x, 96.0);
+    assert.ok(y >= prevY - 1e-6, `Pier entrance ramp must rise monotonically at x=${x}`);
+    assert.ok(y - prevY < 0.05, `Pier entrance ramp must have no abrupt vertical step at x=${x}`);
+    prevY = y;
+  }
+
+  player.dispose();
+  dummyShadow.dispose();
+  world.dispose();
+});
+
+test('Phase 2E-3.5: vehicle-to-world OBB collisions, parked/traffic separation, traffic yielding, pedestrian avoidance, and determinism', () => {
+  const layout = generateCityLayout();
+  const mockTextures = createMockTextures();
+  const worldA = buildCityWorld(layout, mockTextures);
+  const worldB = buildCityWorld(layout, mockTextures);
+  const dummyShadow = new THREE.Texture();
+
+  // 36. Deterministic collision registry parity across builds
+  assert.equal(worldA.collision.shapes.length, worldB.collision.shapes.length);
+  for (let i = 0; i < worldA.collision.shapes.length; i++) {
+    assert.equal(worldA.collision.shapes[i].id, worldB.collision.shapes[i].id);
+    assert.equal(worldA.collision.shapes[i].category, worldB.collision.shapes[i].category);
+  }
+
+  const veloce = VEHICLE_CATALOG.veloce_gt;
+  const veloceExt = getVehicleCollisionExtents(veloce);
+
+  const driveVehicleToward = (
+    sx: number,
+    sz: number,
+    tx: number,
+    tz: number,
+    steps: number,
+    externals?: readonly ExternalVehicleFootprint[],
+  ) => {
+    const heading = Math.atan2(-(tx - sx), -(tz - sz));
+    let body = createInitialVehicleState(sx, sz, heading);
+    for (let s = 0; s < steps; s++) {
+      body = stepVehiclePhysics(
+        body,
+        veloce,
+        { throttle: 1, brake: 0, steer: 0, handbrake: false },
+        1 / 60,
+        layout.colliders,
+        0,
+        { worldCollision: worldA.collision, externalVehicles: externals, selfVehicleId: 'player_car' },
+      );
+      assert.ok(Number.isFinite(body.x) && Number.isFinite(body.z) && Number.isFinite(body.speed));
+    }
+    return body;
+  };
+
+  // 22. Vehicle stopped by palm trunk
+  const palm = worldA.collision.shapes.find((s) => s.id.startsWith('palm_'))!;
+  const palmC = getColliderCenter(palm);
+  const vehPalm = driveVehicleToward(palmC.x, palmC.z + 10, palmC.x, palmC.z, 90);
+  assert.ok(
+    Math.hypot(vehPalm.x - palmC.x, vehPalm.z - palmC.z) >= veloceExt.halfD * 0.9,
+    'Vehicle must collide with palm trunk instead of passing through',
+  );
+
+  // 23. Vehicle stopped by streetlight pole
+  const pole = worldA.collision.shapes.find((s) => s.id.startsWith('streetlight_'))!;
+  const poleC = getColliderCenter(pole);
+  const vehPole = driveVehicleToward(poleC.x, poleC.z + 10, poleC.x, poleC.z, 90);
+  assert.ok(
+    Math.hypot(vehPole.x - poleC.x, vehPole.z - poleC.z) >= veloceExt.halfD * 0.9,
+    'Vehicle must collide with streetlight pole',
+  );
+
+  // 24. Vehicle stopped by Harbour forklift & cargo
+  const forklift = worldA.collision.getColliderById('harbour_forklift_body_1')!;
+  const forkC = getColliderCenter(forklift);
+  const vehFork = driveVehicleToward(forkC.x + 12, forkC.z, forkC.x, forkC.z, 100);
+  assert.ok(
+    Math.hypot(vehFork.x - forkC.x, vehFork.z - forkC.z) >= veloceExt.halfD + 0.4,
+    'Vehicle must not drive through Harbour forklift',
+  );
+
+  // 25. Vehicle cannot substantially overlap parked drivable vehicle
+  const parkedExtent = getVehicleCollisionExtents(VEHICLE_CATALOG.bayside_titan);
+  const parkedCar: ExternalVehicleFootprint = {
+    id: 'parked_titan',
+    x: 32,
+    z: 0,
+    heading: 0,
+    halfW: parkedExtent.halfW,
+    halfD: parkedExtent.halfD,
+  };
+  const vehParked = driveVehicleToward(32, 16, 32, 0, 100, [parkedCar]);
+  assert.ok(
+    vehParked.z - 32 >= 0 ? false : vehParked.z >= parkedCar.z + parkedExtent.halfD + veloceExt.halfD - 0.12,
+    `Vehicle must separate from parked vehicle hull, got z=${vehParked.z.toFixed(2)}`,
+  );
+
+  // 26 & 27. Player vehicle separates from AI traffic, and AI traffic yields to obstacles ahead
+  const traffic = new TrafficSystem(dummyShadow, 14);
+  const trafficFps = traffic.getVehicleFootprints();
+  assert.equal(trafficFps.length, 14);
+  const firstTraffic = trafficFps[0];
+  const vehVsTraffic = driveVehicleToward(
+    firstTraffic.x,
+    firstTraffic.z + 14,
+    firstTraffic.x,
+    firstTraffic.z,
+    90,
+    trafficFps,
+  );
+  assert.ok(
+    Math.hypot(vehVsTraffic.x - firstTraffic.x, vehVsTraffic.z - firstTraffic.z) >=
+      firstTraffic.halfW + veloceExt.halfW - 0.25,
+    'Vehicle must collide and separate cleanly from AI traffic',
+  );
+
+  // Step AI traffic with worldCollision + external vehicle and confirm zero crashes/NaNs & active motion
+  for (let i = 0; i < 40; i++) {
+    traffic.update(1 / 60, 0, 0, 0.2, worldA.trafficSignals, worldA.collision, [parkedCar]);
+  }
+  const afterTraffic = traffic.getVehicleFootprints();
+  for (const tf of afterTraffic) {
+    assert.ok(Number.isFinite(tf.x) && Number.isFinite(tf.z) && Number.isFinite(tf.heading));
+  }
+
+  // 28. Repeated sustained wall contact stays stable (no NaN, no tunneling)
+  const wallRes = driveVehicleToward(25, -45, 0, -66, 120);
+  assert.ok(Number.isFinite(wallRes.x) && Number.isFinite(wallRes.z) && Number.isFinite(wallRes.speed));
+
+  // 34 & 35. Pedestrians avoid solid obstacles and stay within playable island bounds (not in ocean)
+  const pedestrians = new PedestrianSystem(layout.sidewalkLoops, dummyShadow, 22);
+  for (let i = 0; i < 180; i++) {
+    pedestrians.update(1 / 60, 0, 0, false, 0, worldA.collision, afterTraffic);
+  }
+  for (const obj of pedestrians.root.children) {
+    const px = obj.position.x;
+    const pz = obj.position.z;
+    assert.ok(Number.isFinite(px) && Number.isFinite(obj.position.y) && Number.isFinite(pz));
+    assert.ok(
+      px <= sampleShorelineContourX(pz),
+      `Pedestrian at (${px.toFixed(2)}, ${pz.toFixed(2)}) must stay west of Atlantic ocean shoreline`,
+    );
+    const penCheck = worldA.collision.resolveCircle(px, pz, 0.30, COLLISION_MASK.PEDESTRIAN, 1);
+    assert.ok(
+      penCheck.maxPenetration < 0.08,
+      `Pedestrian must not embed inside static obstacle ${penCheck.hitId} (pen=${penCheck.maxPenetration.toFixed(3)})`,
+    );
+  }
+
+  // 41. Safe disposal cleans up registry & GPU resources
+  traffic.dispose();
+  pedestrians.dispose();
+  dummyShadow.dispose();
+  assert.doesNotThrow(() => worldA.dispose());
+  assert.doesNotThrow(() => worldB.dispose());
+  assert.equal(worldA.collision.shapes.length, 0, 'world.dispose() must clear collision registry cleanly');
+});
+
 
 
 

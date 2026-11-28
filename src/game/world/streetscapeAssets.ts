@@ -11,6 +11,7 @@ import {
 } from './cityData';
 import { createSeededRng, distSq2D, getDistrictAt } from '../core/math';
 import { DistrictId } from '../types';
+import { COLLISION_MASK, WorldCollisionRegistry } from './worldCollision';
 
 export const SIDEWALK_SLAB_TOP_Y = 0.095;
 export const SIDEWALK_CURB_TOP_Y = 0.108;
@@ -59,6 +60,7 @@ export interface StreetscapeBuildContext {
   disposables: Array<{ dispose: () => void }>;
   roadWetnessUniform: { value: number };
   maxAnisotropy?: number;
+  collision?: WorldCollisionRegistry;
 }
 
 export interface UpgradedStreetlightGeometries {
@@ -1675,6 +1677,17 @@ export function buildStreetscapeAssets(
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       signPostMatrices.push(dummy.matrix.clone());
+      ctx.collision?.addCollider({
+        kind: 'circle',
+        id: `street_sign_${signPostMatrices.length}`,
+        category: 'pole',
+        x: postX,
+        z: postZ,
+        radius: 0.12,
+        minY: 0,
+        maxY: 3.3,
+        mask: COLLISION_MASK.ALL,
+      });
       reservePropSpot(postX, postZ, 1.8);
 
       const nsName = getStreetNameForRoadCoord('ns', inter.x);
@@ -1714,6 +1727,17 @@ export function buildStreetscapeAssets(
     dummy.updateMatrix();
     busPostMatrices.push(dummy.matrix.clone());
     busFaceMatrices.push(dummy.matrix.clone());
+    ctx.collision?.addCollider({
+      kind: 'circle',
+      id: `bus_stop_${busPostMatrices.length}`,
+      category: 'pole',
+      x: bs.x,
+      z: bs.z,
+      radius: 0.12,
+      minY: 0,
+      maxY: 2.9,
+      mask: COLLISION_MASK.ALL,
+    });
   }
 
   // C. District-sensitive Benches, Waste Bins, Fire Hydrants, Bollards & Utility Cabinets along the 9 blocks
@@ -1764,6 +1788,19 @@ export function buildStreetscapeAssets(
           dummy.updateMatrix();
           benchSlatMatrices.push(dummy.matrix.clone());
           benchFrameMatrices.push(dummy.matrix.clone());
+          ctx.collision?.addCollider({
+            kind: 'obb',
+            id: `bench_${benchSlatMatrices.length}`,
+            category: 'furniture',
+            x: bx,
+            z: bz,
+            halfW: 0.9,
+            halfD: 0.28,
+            rotY: side.outRotY,
+            minY: 0,
+            maxY: 1.0,
+            mask: COLLISION_MASK.ALL,
+          });
 
           // Pair a waste bin neatly next to ~half of the benches on outer/inner line
           if (rng() < 0.55) {
@@ -1776,6 +1813,17 @@ export function buildStreetscapeAssets(
               dummy.updateMatrix();
               binBodyMatrices.push(dummy.matrix.clone());
               binHoodMatrices.push(dummy.matrix.clone());
+              ctx.collision?.addCollider({
+                kind: 'circle',
+                id: `waste_bin_${binBodyMatrices.length}`,
+                category: 'furniture',
+                x: binX,
+                z: binZ,
+                radius: 0.27,
+                minY: 0,
+                maxY: 1.0,
+                mask: COLLISION_MASK.ALL,
+              });
             }
           }
         }
@@ -1794,6 +1842,17 @@ export function buildStreetscapeAssets(
           dummy.updateMatrix();
           binBodyMatrices.push(dummy.matrix.clone());
           binHoodMatrices.push(dummy.matrix.clone());
+          ctx.collision?.addCollider({
+            kind: 'circle',
+            id: `waste_bin_${binBodyMatrices.length}`,
+            category: 'furniture',
+            x: bx,
+            z: bz,
+            radius: 0.27,
+            minY: 0,
+            maxY: 1.0,
+            mask: COLLISION_MASK.ALL,
+          });
         }
       }
 
@@ -1809,6 +1868,17 @@ export function buildStreetscapeAssets(
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
           hydrantMatrices.push(dummy.matrix.clone());
+          ctx.collision?.addCollider({
+            kind: 'circle',
+            id: `hydrant_${hydrantMatrices.length}`,
+            category: 'pole',
+            x: hx,
+            z: hz,
+            radius: 0.22,
+            minY: 0,
+            maxY: 0.9,
+            mask: COLLISION_MASK.ALL,
+          });
         }
       }
 
@@ -1839,6 +1909,17 @@ export function buildStreetscapeAssets(
           dummy.updateMatrix();
           bollardMatrices.push(dummy.matrix.clone());
           bollardColors.push(bollardTint);
+          ctx.collision?.addCollider({
+            kind: 'circle',
+            id: `bollard_${bollardMatrices.length}`,
+            category: 'pole',
+            x: bx,
+            z: bz,
+            radius: 0.16,
+            minY: 0,
+            maxY: 1.0,
+            mask: COLLISION_MASK.ALL,
+          });
         }
       }
 
@@ -1858,6 +1939,19 @@ export function buildStreetscapeAssets(
           dummy.scale.set(1, 1, 1);
           dummy.updateMatrix();
           utilityBoxMatrices.push(dummy.matrix.clone());
+          ctx.collision?.addCollider({
+            kind: 'obb',
+            id: `utility_box_${utilityBoxMatrices.length}`,
+            category: 'pole',
+            x: ux,
+            z: uz,
+            halfW: 0.44,
+            halfD: 0.25,
+            rotY: side.outRotY,
+            minY: 0,
+            maxY: 1.3,
+            mask: COLLISION_MASK.ALL,
+          });
         }
       }
     }
