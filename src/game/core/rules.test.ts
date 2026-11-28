@@ -20,6 +20,15 @@ import {
   stepVehiclePhysics,
 } from '../vehicles/vehiclePhysics';
 import {
+  applyVehicleCrashDamage,
+  calculateCrashDamage,
+  calculateVehicleRepairCost,
+  describeVehicleCondition,
+  getVehiclePerformanceModifiers,
+  normalizeVehicleCondition,
+  repairOwnedVehicle,
+} from '../vehicles/vehicleCondition';
+import {
   VELOCE_GT_DIMS,
   buildVeloceBodyShellGeometry,
   buildVeloceRearGlassGeometry,
@@ -6005,6 +6014,291 @@ test('Phase 2E-3.5: vehicle-to-world OBB collisions, parked/traffic separation, 
   assert.doesNotThrow(() => worldB.dispose());
   assert.equal(worldA.collision.shapes.length, 0, 'world.dispose() must clear collision registry cleanly');
 });
+
+test('Phase 2F-1: vehicle condition model, crash damage severity, cooldown deduplication, and performance scaling', () => {
+  // 1. Fresh game defaults starter vehicle to 100 condition
+  const freshSave = createDefaultSaveData();
+  assert.equal(freshSave.vehicleConditions.veloce_gt, 100);
+  assert.equal(describeVehicleCondition(100).shortLabel, 'EXCELLENT');
+  assert.equal(describeVehicleCondition(80).shortLabel, 'GOOD');
+  assert.equal(describeVehicleCondition(60).shortLabel, 'DAMAGED');
+  assert.equal(describeVehicleCondition(35).shortLabel, 'HEAVY DMG');
+  assert.equal(describeVehicleCondition(15).shortLabel, 'CRITICAL');
+  assert.equal(describeVehicleCondition(0).shortLabel, 'WRECKED');
+
+  // 2-4 & 8. Deterministic impact severity curve (tiny bump = 0, moderate < high-speed)
+  assert.equal(calculateCrashDamage(0), 0);
+  assert.equal(calculateCrashDamage(3.8), 0);
+  const modDmg = calculateCrashDamage(10);
+  const highDmg = calculateCrashDamage(24);
+  const extremeDmg = calculateCrashDamage(36);
+  assert.ok(modDmg >= 3 && modDmg <= 10, `Moderate crash damage should be modest, got ${modDmg}`);
+  assert.ok(highDmg > modDmg, 'High-speed crash must deal strictly more damage than moderate impact');
+  assert.ok(extremeDmg >= highDmg, 'Extreme crash must deal at least as much damage as high-speed impact');
+  assert.equal(calculateCrashDamage(24), highDmg, 'Damage calculation must be deterministic');
+
+  // 5-7. Bounds, clamping, and cooldown deduplication
+  const firstHit = applyVehicleCrashDamage({
+    currentCondition: 100,
+    impactSpeed: 20,
+    cooldownRemainingSec: 0,
+  });
+  assert.ok(firstHit.damageApplied > 0);
+  assert.equal(firstHit.nextCondition, 100 - firstHit.damageApplied);
+  assert.ok(firstHit.nextCooldownSec > 0);
+
+  // Repeated wall contact while cooldown is active applies zero damage
+  const repeatHit = applyVehicleCrashDamage({
+    currentCondition: firstHit.nextCondition,
+    impactSpeed: 28,
+    cooldownRemainingSec: firstHit.nextCooldownSec,
+  });
+  assert.equal(repeatHit.damageApplied, 0);
+  assert.equal(repeatHit.nextCondition, firstHit.nextCondition);
+
+  // Remaining condition clamp & non-negative guarantee
+  const nearZeroHit = applyVehicleCrashDamage({
+    currentCondition: 5,
+    impactSpeed: 35,
+    cooldownRemainingSec: 0,
+  });
+  assert.equal(nearZeroHit.damageApplied, 5, 'Damage must never exceed remaining condition');
+  assert.equal(nearZeroHit.nextCondition, 0, 'Condition must never become negative');
+  assert.equal(nearZeroHit.enteredCritical, false);
+
+  // 9-11. Healthy physics parity, damaged degradation, and critical drivability
+  const healthyMods = getVehiclePerformanceModifiers(90);
+  assert.deepEqual(healthyMods, {
+    accelScale: 1,
+    maxSpeedScale: 1,
+    reverseSpeedScale: 1,
+    turnScale: 1,
+    gripScale: 1,
+  });
+
+  const layout = generateCityLayout();
+  const accelTest = (specId: string, cond: number) => {
+    const spec = VEHICLE_CATALOG[specId];
+    let body = createInitialVehicleState(96, 30, 0);
+    for (let i = 0; i < 120; i++) {
+      body = stepVehiclePhysics(
+        body,
+        spec,
+        { throttle: 1, brake: 0, steer: 0, handbrake: false },
+        1 / 60,
+        layout.colliders,
+        0,
+        { condition: cond },
+      );
+    }
+    return body;
+  };
+
+  for (const specId of ['veloce_gt', 'solstice_royale', 'bayside_titan']) {
+    const healthy = accelTest(specId, 100);
+    const baselineNoOpt = stepVehiclePhysics(
+      createInitialVehicleState(96, 30, 0),
+      VEHICLE_CATALOG[specId],
+      { throttle: 1, brake: 0, steer: 0, handbrake: false },
+      1 / 60,
+      layout.colliders,
+      0,
+    );
+    const healthyStep1 = stepVehiclePhysics(
+      createInitialVehicleState(96, 30, 0),
+      VEHICLE_CATALOG[specId],
+      { throttle: 1, brake: 0, steer: 0, handbrake: false },
+      1 / 60,
+      layout.colliders,
+      0,
+      { condition: 100 },
+    );
+    assert.equal(healthyStep1.speed, baselineNoOpt.speed, '100% condition must match default physics');
+
+    const damaged = accelTest(specId, 40);
+    const critical = accelTest(specId, 10);
+    const wrecked = accelTest(specId, 0);
+
+    assert.ok(damaged.speed < healthy.speed, `${specId} at 40% must accelerate slower than 100%`);
+    assert.ok(critical.speed < damaged.speed, `${specId} at 10% must be slower than 40%`);
+    assert.ok(wrecked.speed > 4, `${specId} at 0% must remain drivable to reach the Garage`);
+
+    // Reverse remains functional even at 0% condition
+    let revBody = createInitialVehicleState(96, 30, 0);
+    for (let i = 0; i < 90; i++) {
+      revBody = stepVehiclePhysics(
+        revBody,
+        VEHICLE_CATALOG[specId],
+        { throttle: 0, brake: 1, steer: 0, handbrake: false },
+        1 / 60,
+        layout.colliders,
+        0,
+        { condition: 0 },
+      );
+    }
+    assert.ok(revBody.speed < -2, `${specId} must still reverse at 0% condition`);
+  }
+});
+
+test('Phase 2F-1: Garage repair pricing, transactions, isolation, and v1 save migration/persistence', () => {
+  // 12. Pricing formula ($10 per missing point)
+  assert.equal(calculateVehicleRepairCost(100), 0);
+  assert.equal(calculateVehicleRepairCost(90), 100);
+  assert.equal(calculateVehicleRepairCost(75), 250);
+  assert.equal(calculateVehicleRepairCost(50), 500);
+  assert.equal(calculateVehicleRepairCost(25), 750);
+  assert.equal(calculateVehicleRepairCost(0), 1000);
+
+  // 13. Fully repaired vehicle cannot be charged again
+  const mintAttempt = repairOwnedVehicle({
+    specId: 'veloce_gt',
+    unlockedVehicleIds: ['veloce_gt'],
+    vehicleConditions: { veloce_gt: 100 },
+    money: 500,
+  });
+  assert.equal(mintAttempt.ok, false);
+  assert.equal(mintAttempt.reason, 'already_mint');
+  assert.equal(mintAttempt.cost, 0);
+  assert.equal(mintAttempt.nextMoney, 500);
+
+  // 14. Insufficient funds blocks repair without deducting money
+  const brokeAttempt = repairOwnedVehicle({
+    specId: 'veloce_gt',
+    unlockedVehicleIds: ['veloce_gt', 'solstice_royale'],
+    vehicleConditions: { veloce_gt: 40, solstice_royale: 65 },
+    money: 300, // needs $600
+  });
+  assert.equal(brokeAttempt.ok, false);
+  assert.equal(brokeAttempt.reason, 'insufficient_funds');
+  assert.equal(brokeAttempt.nextMoney, 300);
+  assert.equal(brokeAttempt.nextVehicleConditions.veloce_gt, 40);
+  assert.equal(brokeAttempt.nextVehicleConditions.solstice_royale, 65);
+
+  // 15 & 16. Successful repair restores only target vehicle to 100 and preserves other vehicle condition
+  const successRepair = repairOwnedVehicle({
+    specId: 'veloce_gt',
+    unlockedVehicleIds: ['veloce_gt', 'solstice_royale'],
+    vehicleConditions: { veloce_gt: 40, solstice_royale: 65 },
+    money: 900,
+  });
+  assert.equal(successRepair.ok, true);
+  assert.equal(successRepair.cost, 600);
+  assert.equal(successRepair.nextMoney, 300);
+  assert.equal(successRepair.nextVehicleConditions.veloce_gt, 100);
+  assert.equal(successRepair.nextVehicleConditions.solstice_royale, 65);
+
+  // 17. Persistence round-trip preserves individual vehicle conditions
+  const storageMap = new Map<string, string>();
+  const mockStore = {
+    getItem: (k: string) => storageMap.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      storageMap.set(k, v);
+    },
+  };
+  const save = createDefaultSaveData();
+  save.money = 1250;
+  save.unlockedVehicleIds = ['veloce_gt', 'bayside_titan'];
+  save.vehicleConditions = { veloce_gt: 72, bayside_titan: 38 };
+  assert.equal(persistSaveData(save, mockStore), true);
+  const loaded = loadSaveData(mockStore);
+  assert.ok(loaded);
+  assert.equal(loaded.money, 1250);
+  assert.equal(loaded.vehicleConditions.veloce_gt, 72);
+  assert.equal(loaded.vehicleConditions.bayside_titan, 38);
+
+  // 18 & 19. Legacy v1 save without vehicleConditions migrates safely & invalid values normalize cleanly
+  const legacyV1Save = {
+    version: 1,
+    money: 3200,
+    completedMissionIds: ['the_first_ride', 'sunset_sprint'],
+    unlockedVehicleIds: ['veloce_gt', 'solstice_royale'],
+    activeMissionId: 'harbour_run',
+    activeCheckpointIndex: 2,
+    discoveredDistricts: ['ocean_drive', 'downtown'],
+    bestTimes: { the_first_ride: 42.5 },
+    stats: { distanceDrivenKm: 12.4, missionsCompleted: 2, maxWantedEscaped: 2 },
+    settings: createDefaultSaveData().settings,
+    savedAt: 1700000000000,
+  };
+  const migrated = sanitizeSaveData(legacyV1Save);
+  assert.ok(migrated);
+  assert.equal(migrated.money, 3200);
+  assert.deepEqual(migrated.completedMissionIds, ['the_first_ride', 'sunset_sprint']);
+  assert.equal(migrated.activeMissionId, 'harbour_run');
+  assert.equal(migrated.activeCheckpointIndex, 2);
+  assert.equal(migrated.vehicleConditions.veloce_gt, 100);
+  assert.equal(migrated.vehicleConditions.solstice_royale, 100);
+
+  const corrupted = sanitizeSaveData({
+    ...legacyV1Save,
+    vehicleConditions: {
+      veloce_gt: 'corrupted_text',
+      solstice_royale: -45,
+      bayside_titan: 999,
+      extra_invalid: Number.NaN,
+    },
+  });
+  assert.ok(corrupted);
+  assert.equal(corrupted.vehicleConditions.veloce_gt, 100);
+  assert.equal(corrupted.vehicleConditions.solstice_royale, 0);
+  assert.equal(corrupted.vehicleConditions.bayside_titan, 100);
+  assert.equal(normalizeVehicleCondition(Number.POSITIVE_INFINITY, 100), 100);
+
+  // 20. Real-world collision impact integration test (parking bump vs high-speed building crash)
+  const layout = generateCityLayout();
+  const mockTextures = createMockTextures();
+  const world = buildCityWorld(layout, mockTextures);
+  let body = createInitialVehicleState(96, -50, Math.PI / 2); // facing west toward Downtown skyscraper
+  let condition = 100;
+  let cooldown = 0;
+
+  // Gentle bump first (< 4.5 m/s) -> no damage
+  for (let i = 0; i < 15; i++) {
+    body = stepVehiclePhysics(
+      body,
+      VEHICLE_CATALOG.veloce_gt,
+      { throttle: 0.25, brake: 0, steer: 0, handbrake: false },
+      1 / 60,
+      layout.colliders,
+      0,
+      { worldCollision: world.collision, selfVehicleId: 'starter_veloce', condition },
+    );
+    const hit = applyVehicleCrashDamage({
+      currentCondition: condition,
+      impactSpeed: body.impactSpeed,
+      cooldownRemainingSec: cooldown,
+    });
+    condition = hit.nextCondition;
+    cooldown = Math.max(0, hit.nextCooldownSec - 1 / 60);
+  }
+  assert.equal(condition, 100, 'Gentle low-speed motion/bump must keep vehicle condition at 100');
+
+  // High-speed collision into Downtown building
+  body = createInitialVehicleState(40, -64, Math.PI / 2);
+  cooldown = 0;
+  for (let i = 0; i < 140; i++) {
+    body = stepVehiclePhysics(
+      body,
+      VEHICLE_CATALOG.veloce_gt,
+      { throttle: 1, brake: 0, steer: 0, handbrake: false },
+      1 / 60,
+      layout.colliders,
+      0,
+      { worldCollision: world.collision, selfVehicleId: 'starter_veloce', condition },
+    );
+    const hit = applyVehicleCrashDamage({
+      currentCondition: condition,
+      impactSpeed: body.impactSpeed,
+      cooldownRemainingSec: cooldown,
+    });
+    condition = hit.nextCondition;
+    cooldown = Math.max(0, hit.nextCooldownSec - 1 / 60);
+  }
+  assert.ok(condition < 100, `High-speed wall crash must reduce vehicle condition below 100, got ${condition}`);
+
+  world.dispose();
+});
+
 
 
 

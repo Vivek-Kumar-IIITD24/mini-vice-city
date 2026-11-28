@@ -2,6 +2,11 @@ import { useState } from 'react';
 import { GameSettings, HudSnapshot } from '../game/types';
 import { MISSIONS } from '../game/missions/missionData';
 import { VEHICLE_CATALOG } from '../game/world/cityData';
+import {
+  calculateVehicleRepairCost,
+  describeVehicleCondition,
+  normalizeVehicleCondition,
+} from '../game/vehicles/vehicleCondition';
 import { SettingsModal } from './SettingsModal';
 
 interface PauseMenuProps {
@@ -13,6 +18,7 @@ interface PauseMenuProps {
   onFreeRoam: () => void;
   onStartMission: (id: string) => void;
   onPurchaseOrSummon: (specId: string) => { ok: boolean; message: string };
+  onRepairVehicle: (specId: string) => { ok: boolean; message: string };
   onTriggerPoliceChase: () => void;
   onUpdateSettings: (partial: Partial<GameSettings>) => void;
   onMainMenu: () => void;
@@ -29,12 +35,15 @@ export function PauseMenu({
   onFreeRoam,
   onStartMission,
   onPurchaseOrSummon,
+  onRepairVehicle,
   onTriggerPoliceChase,
   onUpdateSettings,
   onMainMenu,
 }: PauseMenuProps) {
   const [tab, setTab] = useState<'pause' | 'missions' | 'garage' | 'settings'>(initialTab);
-  const [garageFeedback, setGarageFeedback] = useState<string | null>(null);
+  const [garageFeedback, setGarageFeedback] = useState<{ ok: boolean; message: string } | null>(
+    null,
+  );
 
   return (
     <div
@@ -236,8 +245,14 @@ export function PauseMenu({
           {tab === 'garage' && (
             <div className="space-y-4">
               {garageFeedback && (
-                <div className="px-3.5 py-2 text-xs font-semibold bg-[#131e2c] border border-teal-400/50 text-teal-200">
-                  {garageFeedback}
+                <div
+                  className={`px-3.5 py-2 text-xs font-semibold border ${
+                    garageFeedback.ok
+                      ? 'bg-[#131e2c] border-teal-400/50 text-teal-200'
+                      : 'bg-[#25131c] border-rose-400/50 text-rose-200'
+                  }`}
+                >
+                  {garageFeedback.message}
                 </div>
               )}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5">
@@ -247,6 +262,18 @@ export function PauseMenu({
                   const canAfford = hud.money >= spec.price;
                   const speedPct = Math.round((spec.maxSpeed / 40) * 100);
                   const accelPct = Math.round((spec.acceleration / 22) * 100);
+                  const condition = normalizeVehicleCondition(hud.vehicleConditions[specId], 100);
+                  const condDesc = describeVehicleCondition(condition);
+                  const repairCost = calculateVehicleRepairCost(condition);
+                  const canAffordRepair = hud.money >= repairCost;
+                  const needsRepair = condition < 100;
+                  const condColor =
+                    condDesc.tone === 'critical'
+                      ? '#f43f5e'
+                      : condDesc.tone === 'damaged'
+                        ? '#f59e0b'
+                        : '#2dd4bf';
+
                   return (
                     <div
                       key={specId}
@@ -282,26 +309,77 @@ export function PauseMenu({
                               <div className="h-full bg-teal-400" style={{ width: `${accelPct}%` }} />
                             </div>
                           </div>
+
+                          {owned && (
+                            <div className="pt-1 border-t border-stone-800/80">
+                              <div className="flex justify-between mb-0.5">
+                                <span>Condition · {condDesc.shortLabel}</span>
+                                <span
+                                  className="tabular-nums font-bold"
+                                  style={{ color: condColor }}
+                                >
+                                  {condition}%
+                                </span>
+                              </div>
+                              <div className="h-1.5 bg-stone-800">
+                                <div
+                                  className="h-full transition-all duration-150"
+                                  style={{ width: `${condition}%`, backgroundColor: condColor }}
+                                />
+                              </div>
+                              <div className="flex justify-between mt-1.5 text-[10px] text-stone-400">
+                                <span>Repair Cost</span>
+                                <span className="tabular-nums font-semibold text-stone-200">
+                                  ${repairCost.toLocaleString()}
+                                </span>
+                              </div>
+                            </div>
+                          )}
                         </div>
                       </div>
 
-                      <button
-                        type="button"
-                        disabled={!owned && !canAfford}
-                        onClick={() => {
-                          const res = onPurchaseOrSummon(specId);
-                          setGarageFeedback(res.message);
-                        }}
-                        className={`w-full py-2.5 font-display text-xs font-bold uppercase tracking-[0.14em] cursor-pointer ${
-                          owned
-                            ? 'bg-teal-400 text-stone-950 hover:bg-teal-300'
-                            : canAfford
-                              ? 'bg-amber-500 text-stone-950 hover:bg-amber-400'
-                              : 'bg-stone-800 text-stone-500 cursor-not-allowed'
-                        }`}
-                      >
-                        {owned ? 'Deliver Nearby' : `Buy $${spec.price.toLocaleString()}`}
-                      </button>
+                      <div className="flex flex-col gap-2">
+                        <button
+                          type="button"
+                          disabled={!owned && !canAfford}
+                          onClick={() => {
+                            const res = onPurchaseOrSummon(specId);
+                            setGarageFeedback(res);
+                          }}
+                          className={`w-full py-2.5 font-display text-xs font-bold uppercase tracking-[0.14em] cursor-pointer ${
+                            owned
+                              ? 'bg-teal-400 text-stone-950 hover:bg-teal-300'
+                              : canAfford
+                                ? 'bg-amber-500 text-stone-950 hover:bg-amber-400'
+                                : 'bg-stone-800 text-stone-500 cursor-not-allowed'
+                          }`}
+                        >
+                          {owned ? 'Deliver Nearby' : `Buy $${spec.price.toLocaleString()}`}
+                        </button>
+
+                        {owned && (
+                          <button
+                            type="button"
+                            disabled={!needsRepair}
+                            aria-label={`Repair Vehicle ${spec.name}`}
+                            onClick={() => {
+                              const res = onRepairVehicle(specId);
+                              setGarageFeedback(res);
+                            }}
+                            className={`w-full py-2 font-display text-[11px] font-bold uppercase tracking-[0.14em] border ${
+                              !needsRepair
+                                ? 'bg-stone-900 text-stone-500 border-stone-800 cursor-not-allowed'
+                                : canAffordRepair
+                                  ? 'bg-amber-500/15 text-amber-300 border-amber-400/70 hover:bg-amber-500 hover:text-stone-950 cursor-pointer'
+                                  : 'bg-[#1a1118] text-rose-300 border-rose-500/50 hover:border-rose-400 cursor-pointer'
+                            }`}
+                          >
+                            {needsRepair
+                              ? `Repair Vehicle ($${repairCost.toLocaleString()})`
+                              : 'Repaired (100%)'}
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}

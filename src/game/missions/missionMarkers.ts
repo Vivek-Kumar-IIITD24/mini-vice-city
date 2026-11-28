@@ -24,7 +24,18 @@ export class WorldEffectsAndMarkers {
   private readonly pLife = new Float32Array(96);
   private readonly pMaxLife = new Float32Array(96);
   private readonly pScale = new Float32Array(96);
+  private readonly pGravity = new Float32Array(96);
   private nextParticle = 0;
+
+  // Dedicated un-emissive pooled smoke ring buffer for damaged vehicle hood smoke
+  private readonly smokeCount = 24;
+  private readonly smokeInst: THREE.InstancedMesh;
+  private readonly sPos = new Float32Array(24 * 3);
+  private readonly sVel = new Float32Array(24 * 3);
+  private readonly sLife = new Float32Array(24);
+  private readonly sMaxLife = new Float32Array(24);
+  private readonly sScale = new Float32Array(24);
+  private nextSmoke = 0;
 
   private readonly dummy = new THREE.Object3D();
   private readonly tmpColor = new THREE.Color();
@@ -84,7 +95,7 @@ export class WorldEffectsAndMarkers {
     this.carArrow.visible = false;
     this.root.add(this.carArrow);
 
-    // 3. Pooled Particle InstancedMesh
+    // 3. Pooled Particle InstancedMesh (sparks & bursts)
     const pGeo = new THREE.BoxGeometry(0.26, 0.26, 0.26);
     const pMat = new THREE.MeshStandardMaterial({
       color: 0xffffff,
@@ -104,6 +115,27 @@ export class WorldEffectsAndMarkers {
     if (this.particleInst.instanceColor) this.particleInst.instanceColor.needsUpdate = true;
     this.root.add(this.particleInst);
 
+    // 4. Pooled Smoke InstancedMesh (soft dark gray/charcoal puffs, no gold emissive)
+    const sGeo = new THREE.DodecahedronGeometry(0.28, 0);
+    const sMat = new THREE.MeshStandardMaterial({
+      color: 0xffffff,
+      roughness: 0.95,
+      metalness: 0.0,
+      transparent: true,
+      opacity: 0.72,
+    });
+    this.smokeInst = new THREE.InstancedMesh(sGeo, sMat, this.smokeCount);
+    this.smokeInst.frustumCulled = false;
+    for (let i = 0; i < this.smokeCount; i++) {
+      this.dummy.scale.set(0, 0, 0);
+      this.dummy.updateMatrix();
+      this.smokeInst.setMatrixAt(i, this.dummy.matrix);
+      this.smokeInst.setColorAt(i, this.tmpColor.setHex(0x64748b));
+    }
+    this.smokeInst.instanceMatrix.needsUpdate = true;
+    if (this.smokeInst.instanceColor) this.smokeInst.instanceColor.needsUpdate = true;
+    this.root.add(this.smokeInst);
+
     this.disposables.push(
       ringGeo,
       ringMat,
@@ -116,6 +148,9 @@ export class WorldEffectsAndMarkers {
       pGeo,
       pMat,
       this.particleInst,
+      sGeo,
+      sMat,
+      this.smokeInst,
     );
   }
 
@@ -160,10 +195,61 @@ export class WorldEffectsAndMarkers {
       this.pMaxLife[idx] = 0.42 + Math.random() * 0.35;
       this.pLife[idx] = this.pMaxLife[idx];
       this.pScale[idx] = 0.65 + Math.random() * 0.9;
+      this.pGravity[idx] = 15;
       this.particleInst.setColorAt(idx, this.tmpColor);
     }
     if (this.particleInst.instanceColor) {
       this.particleInst.instanceColor.needsUpdate = true;
+    }
+  }
+
+  public spawnSmokePuff(x: number, y: number, z: number, critical: boolean): void {
+    const idx = this.nextSmoke;
+    this.nextSmoke = (this.nextSmoke + 1) % this.smokeCount;
+    const i3 = idx * 3;
+    this.sPos[i3] = x + (Math.random() - 0.5) * 0.42;
+    this.sPos[i3 + 1] = y + Math.random() * 0.14;
+    this.sPos[i3 + 2] = z + (Math.random() - 0.5) * 0.42;
+    this.sVel[i3] = (Math.random() - 0.5) * 0.55;
+    this.sVel[i3 + 1] = 1.15 + Math.random() * 0.75;
+    this.sVel[i3 + 2] = (Math.random() - 0.5) * 0.55;
+    this.sMaxLife[idx] = critical ? 0.9 : 0.7;
+    this.sLife[idx] = this.sMaxLife[idx];
+    this.sScale[idx] = critical ? 1.35 : 0.95;
+    this.tmpColor.setHex(critical ? 0x334155 : 0x94a3b8);
+    this.smokeInst.setColorAt(idx, this.tmpColor);
+    if (this.smokeInst.instanceColor) {
+      this.smokeInst.instanceColor.needsUpdate = true;
+    }
+  }
+
+  public clearParticles(): void {
+    let dirty = false;
+    for (let i = 0; i < this.particleCount; i++) {
+      if (this.pLife[i] > 0) {
+        this.pLife[i] = 0;
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        this.particleInst.setMatrixAt(i, this.dummy.matrix);
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      this.particleInst.instanceMatrix.needsUpdate = true;
+    }
+
+    let smokeDirty = false;
+    for (let i = 0; i < this.smokeCount; i++) {
+      if (this.sLife[i] > 0) {
+        this.sLife[i] = 0;
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        this.smokeInst.setMatrixAt(i, this.dummy.matrix);
+        smokeDirty = true;
+      }
+    }
+    if (smokeDirty) {
+      this.smokeInst.instanceMatrix.needsUpdate = true;
     }
   }
 
@@ -195,7 +281,7 @@ export class WorldEffectsAndMarkers {
         this.particleInst.setMatrixAt(i, this.dummy.matrix);
         continue;
       }
-      this.pVel[i3 + 1] -= 15 * safeDt;
+      this.pVel[i3 + 1] -= this.pGravity[i] * safeDt;
       this.pPos[i3] += this.pVel[i3] * safeDt;
       this.pPos[i3 + 1] = Math.max(0.12, this.pPos[i3 + 1] + this.pVel[i3 + 1] * safeDt);
       this.pPos[i3 + 2] += this.pVel[i3 + 2] * safeDt;
@@ -210,6 +296,36 @@ export class WorldEffectsAndMarkers {
     }
     if (dirty) {
       this.particleInst.instanceMatrix.needsUpdate = true;
+    }
+
+    // Update pooled hood smoke puffs
+    let smokeDirty = false;
+    for (let i = 0; i < this.smokeCount; i++) {
+      if (this.sLife[i] <= 0) continue;
+      smokeDirty = true;
+      this.sLife[i] -= safeDt;
+      const i3 = i * 3;
+      if (this.sLife[i] <= 0) {
+        this.dummy.scale.set(0, 0, 0);
+        this.dummy.updateMatrix();
+        this.smokeInst.setMatrixAt(i, this.dummy.matrix);
+        continue;
+      }
+      this.sVel[i3 + 1] += 0.65 * safeDt;
+      this.sPos[i3] += this.sVel[i3] * safeDt;
+      this.sPos[i3 + 1] += this.sVel[i3 + 1] * safeDt;
+      this.sPos[i3 + 2] += this.sVel[i3 + 2] * safeDt;
+
+      const ratio = this.sLife[i] / this.sMaxLife[i];
+      const sc = this.sScale[i] * (0.65 + (1 - ratio) * 0.85) * Math.min(1, ratio * 2.2);
+      this.dummy.position.set(this.sPos[i3], this.sPos[i3 + 1], this.sPos[i3 + 2]);
+      this.dummy.rotation.set(this.animTime * 1.4 + i, this.animTime * 1.1, 0);
+      this.dummy.scale.set(sc, sc, sc);
+      this.dummy.updateMatrix();
+      this.smokeInst.setMatrixAt(i, this.dummy.matrix);
+    }
+    if (smokeDirty) {
+      this.smokeInst.instanceMatrix.needsUpdate = true;
     }
   }
 

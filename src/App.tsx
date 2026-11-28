@@ -32,6 +32,8 @@ const INITIAL_HUD: HudSnapshot = {
   wantedCooldownRatio: 0,
   inVehicle: false,
   vehicleName: '',
+  vehicleCondition: 100,
+  vehicleConditionLabel: 'EXCELLENT',
   speedKmh: 0,
   gear: 'N',
   handbrake: false,
@@ -52,6 +54,7 @@ const INITIAL_HUD: HudSnapshot = {
   notification: null,
   completedMissionIds: [],
   unlockedVehicleIds: ['veloce_gt'],
+  vehicleConditions: { veloce_gt: 100 },
   activeMissionId: 'the_first_ride',
   gameOverSummary: null,
   pointerLocked: false,
@@ -271,6 +274,12 @@ export default function App() {
           onStartMission={(id) => engineRef.current?.startMission(id)}
           onPurchaseOrSummon={(specId) =>
             engineRef.current?.purchaseOrSummonVehicle(specId) ?? {
+              ok: false,
+              message: 'Unavailable',
+            }
+          }
+          onRepairVehicle={(specId) =>
+            engineRef.current?.repairVehicle(specId) ?? {
               ok: false,
               message: 'Unavailable',
             }

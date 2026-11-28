@@ -53,6 +53,13 @@ import {
   createInitialVehicleState,
   stepVehiclePhysics,
 } from '../vehicles/vehiclePhysics';
+import {
+  MAX_VEHICLE_CONDITION,
+  applyVehicleCrashDamage,
+  describeVehicleCondition,
+  normalizeVehicleCondition,
+  repairOwnedVehicle,
+} from '../vehicles/vehicleCondition';
 import { PlayerController } from '../player/playerController';
 import { CameraRig } from '../camera/cameraRig';
 import { TrafficSystem } from '../traffic/trafficSystem';
@@ -76,6 +83,7 @@ interface DrivableVehicleEntity {
   spec: VehicleSpec;
   rig: VehicleRig;
   body: VehicleBodyState;
+  damageCooldown: number;
 }
 
 export function isWebGL2Supported(): boolean {
@@ -178,6 +186,7 @@ export class GameEngine {
   private hitstopTimer = 0;
   private brakeScreechCooldown = 0;
   private infractionCooldown = 0;
+  private smokeEmitAccum = 0;
   private saveAccum = 0;
   private fpsSmooth = 60;
   private disposed = false;
@@ -411,8 +420,55 @@ export class GameEngine {
       rig.root.position.set(body.x, evaluateWorldGroundY(body.x, body.z), body.z);
       rig.root.rotation.y = body.heading;
       this.scene.add(rig.root);
-      this.vehicles.push({ instanceId: p.id, spec, rig, body });
+      this.vehicles.push({
+        instanceId: p.id,
+        spec,
+        rig,
+        body,
+        damageCooldown: 0,
+      });
     }
+  }
+
+  private getVehicleCondition(specId: string): number {
+    return normalizeVehicleCondition(
+      this.saveData.vehicleConditions[specId],
+      MAX_VEHICLE_CONDITION,
+    );
+  }
+
+  private setVehicleCondition(specId: string, condition: number): void {
+    this.saveData.vehicleConditions[specId] = normalizeVehicleCondition(
+      condition,
+      MAX_VEHICLE_CONDITION,
+    );
+  }
+
+  private applyImpactDamageToVehicle(veh: DrivableVehicleEntity, impactSpeed: number): void {
+    const currentCondition = this.getVehicleCondition(veh.spec.id);
+    const dmgRes = applyVehicleCrashDamage({
+      currentCondition,
+      impactSpeed,
+      cooldownRemainingSec: veh.damageCooldown,
+    });
+    veh.damageCooldown = dmgRes.nextCooldownSec;
+    if (dmgRes.damageApplied <= 0) return;
+
+    this.setVehicleCondition(veh.spec.id, dmgRes.nextCondition);
+    if (dmgRes.enteredCritical) {
+      this.pushNotification(
+        'CRITICAL VEHICLE DAMAGE',
+        `${veh.spec.name} at ${dmgRes.nextCondition}% — Visit Garage to repair`,
+        'rose',
+      );
+    } else if (dmgRes.notifyDamage) {
+      this.pushNotification(
+        `VEHICLE DAMAGE — CONDITION ${dmgRes.nextCondition}%`,
+        `${veh.spec.name} took impact damage`,
+        dmgRes.nextCondition < 50 ? 'rose' : 'gold',
+      );
+    }
+    this.emitHudSnapshot();
   }
 
   private collectVehicleFootprints(): ExternalVehicleFootprint[] {
@@ -454,6 +510,11 @@ export class GameEngine {
     this.saveData = createDefaultSaveData();
     this.saveData.settings = preservedSettings;
     this.hasExistingSave = true;
+    for (const v of this.vehicles) {
+      v.damageCooldown = 0;
+    }
+    this.smokeEmitAccum = 0;
+    this.markers.clearParticles();
     this.resetWorldPositionsForMission('the_first_ride', true);
     this.persistNow();
     this.setGameState(GameState.Playing);
@@ -541,6 +602,7 @@ export class GameEngine {
       }
       this.saveData.money -= spec.price;
       this.saveData.unlockedVehicleIds.push(specId);
+      this.setVehicleCondition(specId, MAX_VEHICLE_CONDITION);
       this.sound.playCheckpoint();
     } else {
       this.sound.playUiClick();
@@ -560,11 +622,11 @@ export class GameEngine {
       const rig = createVehicleMesh(spec, this.textures.contactShadowMap);
       const body = createInitialVehicleState(px, pz, heading);
       this.scene.add(rig.root);
-      targetVeh = { instanceId: `garage_${specId}`, spec, rig, body };
+      targetVeh = { instanceId: `garage_${specId}`, spec, rig, body, damageCooldown: 0 };
       this.vehicles.push(targetVeh);
     }
 
-    // Find clear curb offset near player
+    // Find clear curb offset near player (retains saved condition!)
     const spawnX = px + Math.cos(heading) * 4.2;
     const spawnZ = pz - Math.sin(heading) * 4.2;
     const resolved = this.world.collision.resolveCircle(
@@ -582,6 +644,44 @@ export class GameEngine {
     this.setGameState(GameState.Playing);
     this.pushNotification('GARAGE DELIVERY', `${spec.name} delivered nearby`, 'emerald');
     return { ok: true, message: `${spec.name} delivered` };
+  }
+
+  public repairVehicle(specId: string): { ok: boolean; message: string } {
+    if (this.gameState !== GameState.Paused) {
+      return { ok: false, message: 'Open Garage while paused to repair' };
+    }
+    const spec = VEHICLE_CATALOG[specId];
+    if (!spec) {
+      return { ok: false, message: 'Vehicle not found' };
+    }
+    this.sound.unlock();
+
+    const result = repairOwnedVehicle({
+      specId,
+      unlockedVehicleIds: this.saveData.unlockedVehicleIds,
+      vehicleConditions: this.saveData.vehicleConditions,
+      money: this.saveData.money,
+    });
+
+    if (!result.ok) {
+      this.sound.playUiClick();
+      this.emitHudSnapshot();
+      return { ok: false, message: result.message };
+    }
+
+    this.saveData.money = result.nextMoney;
+    this.saveData.vehicleConditions = result.nextVehicleConditions;
+    for (const v of this.vehicles) {
+      if (v.spec.id === specId) {
+        v.damageCooldown = 0;
+      }
+    }
+    this.smokeEmitAccum = 0;
+    this.markers.clearParticles();
+    this.sound.playCheckpoint();
+    this.persistNow();
+    this.pushNotification('VEHICLE REPAIRED', `${spec.name} restored to 100%`, 'emerald');
+    return { ok: true, message: `${spec.name} ${result.message}` };
   }
 
   public triggerTestPolicePursuit(): void {
@@ -996,6 +1096,9 @@ export class GameEngine {
 
     this.brakeScreechCooldown = Math.max(0, this.brakeScreechCooldown - dt);
     this.infractionCooldown = Math.max(0, this.infractionCooldown - dt);
+    for (let i = 0; i < this.vehicles.length; i++) {
+      this.vehicles[i].damageCooldown = Math.max(0, this.vehicles[i].damageCooldown - dt);
+    }
 
     // Notification fade timer
     if (this.notificationTimer > 0) {
@@ -1045,6 +1148,7 @@ export class GameEngine {
       const prevX = v.body.x;
       const prevZ = v.body.z;
       const prevSpeed = Math.abs(v.body.speed);
+      const activeCondition = this.getVehicleCondition(v.spec.id);
       v.body = stepVehiclePhysics(
         v.body,
         v.spec,
@@ -1056,6 +1160,7 @@ export class GameEngine {
           worldCollision: this.world.collision,
           externalVehicles: allFootprints,
           selfVehicleId: v.instanceId,
+          condition: activeCondition,
         },
       );
 
@@ -1082,6 +1187,29 @@ export class GameEngine {
             this.pushNotification('WANTED LEVEL', `VCPD Alert — ${escalated} Star${escalated > 1 ? 's' : ''}`, 'rose');
           }
         }
+      }
+
+      // Evaluate vehicle crash damage from collision severity (cooldown-protected)
+      if (v.body.impactSpeed > 0) {
+        this.applyImpactDamageToVehicle(v, v.body.impactSpeed);
+      }
+
+      // Subtle hood smoke cue for heavily or critically damaged active player vehicle
+      const postCondition = this.getVehicleCondition(v.spec.id);
+      if (postCondition < 50) {
+        const critical = postCondition <= 24;
+        const interval = critical ? 0.14 : 0.26;
+        this.smokeEmitAccum += dt;
+        if (this.smokeEmitAccum >= interval) {
+          this.smokeEmitAccum = 0;
+          const hoodDist = v.spec.length * 0.34;
+          const hoodX = v.body.x - Math.sin(v.body.heading) * hoodDist;
+          const hoodZ = v.body.z - Math.cos(v.body.heading) * hoodDist;
+          const hoodY = evaluateWorldGroundY(hoodX, hoodZ) + v.spec.height * 0.68;
+          this.markers.spawnSmokePuff(hoodX, hoodY, hoodZ, critical);
+        }
+      } else {
+        this.smokeEmitAccum = 0;
       }
 
       // Impact feedback: hitstop + camera shake + sparks + impact synth + slight health loss on extreme crashes
@@ -1166,6 +1294,7 @@ export class GameEngine {
             worldCollision: this.world.collision,
             externalVehicles: allFootprints,
             selfVehicleId: v.instanceId,
+            condition: this.getVehicleCondition(v.spec.id),
           },
         );
       }
@@ -1268,6 +1397,9 @@ export class GameEngine {
       this.sound.playImpact(0.75);
       this.cameraRig.addTrauma(0.65);
       this.markers.spawnBurst(focusX, 0.9, focusZ, 12, 0x38bdf8, 6);
+      if (this.activeVehicle) {
+        this.applyImpactDamageToVehicle(this.activeVehicle, 11.5);
+      }
       this.player.health = Math.max(0, this.player.health - 9);
       if (this.player.health <= 0) {
         this.triggerOutcome('wasted');
@@ -1544,6 +1676,10 @@ export class GameEngine {
     const gear = this.activeVehicle
       ? computeGearLabel(this.activeVehicle.body.speed, this.activeVehicle.body.reversing)
       : 'N';
+    const activeCond = this.activeVehicle
+      ? this.getVehicleCondition(this.activeVehicle.spec.id)
+      : MAX_VEHICLE_CONDITION;
+    const activeCondDesc = describeVehicleCondition(activeCond);
 
     this.onHudUpdate({
       gameState: this.gameState,
@@ -1560,6 +1696,8 @@ export class GameEngine {
           : 0,
       inVehicle: this.activeVehicle !== null,
       vehicleName: this.activeVehicle ? this.activeVehicle.spec.name : '',
+      vehicleCondition: activeCond,
+      vehicleConditionLabel: activeCondDesc.shortLabel,
       speedKmh,
       gear,
       handbrake: this.activeVehicle ? this.activeVehicle.body.handbrake : false,
@@ -1580,6 +1718,7 @@ export class GameEngine {
       notification: this.notification,
       completedMissionIds: [...this.saveData.completedMissionIds],
       unlockedVehicleIds: [...this.saveData.unlockedVehicleIds],
+      vehicleConditions: { ...this.saveData.vehicleConditions },
       activeMissionId: this.missionProgress.missionId,
       gameOverSummary: this.gameOverSummary,
       pointerLocked: this.input.isPointerLocked(),

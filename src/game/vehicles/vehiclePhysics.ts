@@ -6,6 +6,7 @@ import {
   WorldCollisionRegistry,
   clampWorldPlayablePosition,
 } from '../world/worldCollision';
+import { getVehiclePerformanceModifiers } from './vehicleCondition';
 
 export interface VehicleBodyState {
   x: number;
@@ -29,6 +30,7 @@ export interface StepVehiclePhysicsOptions {
   worldCollision?: WorldCollisionRegistry;
   externalVehicles?: readonly ExternalVehicleFootprint[];
   selfVehicleId?: string;
+  condition?: number; // 0..100 (defaults to 100)
 }
 
 export interface VehicleControlInput {
@@ -74,6 +76,12 @@ export function stepVehiclePhysics(
   options?: StepVehiclePhysicsOptions,
 ): VehicleBodyState {
   const safeDt = Math.min(dt, 0.05);
+  const perf = getVehiclePerformanceModifiers(options?.condition ?? 100);
+  const effectiveMaxSpeed = spec.maxSpeed * perf.maxSpeedScale;
+  const effectiveReverseSpeed = spec.reverseSpeed * perf.reverseSpeedScale;
+  const effectiveAccel = spec.acceleration * perf.accelScale;
+  const effectiveTurnRate = spec.turnRate * perf.turnScale;
+
   const fx = -Math.sin(state.heading);
   const fz = -Math.cos(state.heading);
   const rx = Math.cos(state.heading);
@@ -104,10 +112,10 @@ export function stepVehiclePhysics(
         accelApplied = spec.braking * input.throttle;
       } else {
         // Forward acceleration with realistic top-end taper
-        const speedRatio = clamp(forwardVel / spec.maxSpeed, 0, 1);
+        const speedRatio = clamp(forwardVel / Math.max(1, effectiveMaxSpeed), 0, 1);
         const torqueScale = 1 - speedRatio * 0.58;
-        const deltaV = spec.acceleration * torqueScale * input.throttle * safeDt;
-        forwardVel = Math.min(spec.maxSpeed, forwardVel + deltaV);
+        const deltaV = effectiveAccel * torqueScale * input.throttle * safeDt;
+        forwardVel = Math.min(effectiveMaxSpeed, forwardVel + deltaV);
         accelApplied = deltaV / Math.max(safeDt, 0.001);
       }
     }
@@ -120,8 +128,8 @@ export function stepVehiclePhysics(
         accelApplied = -deltaV / Math.max(safeDt, 0.001);
       } else {
         reversing = true;
-        const deltaV = spec.acceleration * 0.65 * input.brake * safeDt;
-        forwardVel = Math.max(-spec.reverseSpeed, forwardVel - deltaV);
+        const deltaV = effectiveAccel * 0.65 * input.brake * safeDt;
+        forwardVel = Math.max(-effectiveReverseSpeed, forwardVel - deltaV);
         accelApplied = -deltaV / Math.max(safeDt, 0.001);
       }
     }
@@ -140,7 +148,7 @@ export function stepVehiclePhysics(
   // Speed-dependent steering response (stable at high speed, nimble at city speeds)
   const absSpeed = Math.abs(forwardVel);
   const minTurnEngage = clamp(absSpeed / 2.2, 0, 1);
-  const highSpeedAtten = 1 - clamp((absSpeed - 12) / (spec.maxSpeed * 1.45), 0, 0.55);
+  const highSpeedAtten = 1 - clamp((absSpeed - 12) / (effectiveMaxSpeed * 1.45), 0, 0.55);
   const reverseSign = forwardVel < -0.2 ? -1 : 1;
   const handbrakeTurnBoost = input.handbrake && absSpeed > 5 ? 1.25 : 1.0;
 
@@ -150,7 +158,7 @@ export function stepVehiclePhysics(
 
   const yawRate =
     input.steer *
-    spec.turnRate *
+    effectiveTurnRate *
     minTurnEngage *
     highSpeedAtten *
     handbrakeTurnBoost *
@@ -160,7 +168,7 @@ export function stepVehiclePhysics(
 
   // Lateral grip damping (drifts nicely on handbrake or wet roads)
   const baseGrip = input.handbrake ? spec.driftGrip : spec.grip;
-  const effectiveGrip = baseGrip * (1 - wetRoadFactor * 0.28);
+  const effectiveGrip = baseGrip * perf.gripScale * (1 - wetRoadFactor * 0.28);
   lateralVel *= Math.exp(-effectiveGrip * safeDt);
 
   // Reconstruct world velocity from updated heading

@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { CameraViewMode, HudSnapshot, WeatherType } from '../game/types';
+import { describeVehicleCondition } from '../game/vehicles/vehicleCondition';
 import { Minimap } from './Minimap';
 
 interface GameHudProps {
@@ -280,42 +281,86 @@ export function GameHud({
         </div>
       )}
 
-      {/* BOTTOM-RIGHT: Vehicle Speedometer (Only Visible While Driving) */}
-      {hud.inVehicle && (
-        <div
-          className="fixed bottom-5 right-5 px-4 py-3 border-r-[3px] border-amber-400 min-w-[186px]"
-          style={{ backgroundColor: 'rgba(9, 12, 22, 0.86)' }}
-        >
-          <div className="flex items-baseline justify-between gap-3">
-            <div className="flex items-baseline gap-1.5">
-              <span className="font-display text-4xl font-black tabular-nums text-stone-50 leading-none">
-                {hud.speedKmh}
-              </span>
-              <span className="text-[10px] font-display font-bold uppercase tracking-[0.14em] text-stone-400">
-                KM/H
-              </span>
-            </div>
-            <div className="flex flex-col items-end">
-              <span className="px-2 py-0.5 text-xs font-display font-black tabular-nums bg-amber-500 text-stone-950">
-                {hud.gear}
-              </span>
-              {hud.handbrake && (
-                <span className="text-[9px] font-bold uppercase tracking-wider text-rose-400 mt-1">
-                  DRIFT
+      {/* BOTTOM-RIGHT: Vehicle Speedometer & Condition (Only Visible While Driving) */}
+      {hud.inVehicle && (() => {
+        const cond = Math.max(0, Math.min(100, Math.round(hud.vehicleCondition)));
+        const condDesc = describeVehicleCondition(cond);
+        const barColor =
+          condDesc.tone === 'critical'
+            ? '#f43f5e'
+            : condDesc.tone === 'damaged'
+              ? '#f59e0b'
+              : '#2dd4bf';
+        const textTone =
+          condDesc.tone === 'critical'
+            ? 'text-rose-400'
+            : condDesc.tone === 'damaged'
+              ? 'text-amber-300'
+              : 'text-teal-300';
+
+        return (
+          <div
+            className="fixed bottom-5 right-5 px-4 py-3 border-r-[3px] min-w-[208px]"
+            style={{
+              backgroundColor: 'rgba(9, 12, 22, 0.88)',
+              borderColor: condDesc.isCritical ? '#f43f5e' : '#fbbf24',
+            }}
+          >
+            <div className="flex items-baseline justify-between gap-3">
+              <div className="flex items-baseline gap-1.5">
+                <span className="font-display text-4xl font-black tabular-nums text-stone-50 leading-none">
+                  {hud.speedKmh}
                 </span>
+                <span className="text-[10px] font-display font-bold uppercase tracking-[0.14em] text-stone-400">
+                  KM/H
+                </span>
+              </div>
+              <div className="flex flex-col items-end">
+                <span className="px-2 py-0.5 text-xs font-display font-black tabular-nums bg-amber-500 text-stone-950">
+                  {hud.gear}
+                </span>
+                {hud.handbrake && (
+                  <span className="text-[9px] font-bold uppercase tracking-wider text-rose-400 mt-1">
+                    DRIFT
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* Compact Vehicle Condition Indicator */}
+            <div
+              className="mt-2.5 pt-2 border-t border-stone-700/70"
+              aria-label={`Vehicle condition ${cond}%`}
+            >
+              <div className="flex items-center justify-between gap-2 text-[10px] font-display font-bold uppercase tracking-[0.12em]">
+                <span className={textTone}>
+                  {hud.vehicleConditionLabel || condDesc.shortLabel}
+                </span>
+                <span className={`tabular-nums ${textTone}`}>{cond}%</span>
+              </div>
+              <div className="w-full h-1.5 bg-stone-800/95 mt-1 overflow-hidden">
+                <div
+                  className="h-full transition-all duration-150"
+                  style={{ width: `${cond}%`, backgroundColor: barColor }}
+                />
+              </div>
+              {condDesc.isCritical && (
+                <div className="mt-1 text-[9px] font-display font-bold uppercase tracking-[0.12em] text-rose-400">
+                  CRITICAL — REPAIR AT GARAGE
+                </div>
               )}
             </div>
-          </div>
 
-          <div className="mt-2 pt-1.5 border-t border-stone-700/70 flex items-center justify-between gap-3 text-[10px] uppercase tracking-[0.12em]">
-            <span className="text-teal-300 font-semibold">{hud.vehicleName}</span>
-            <span className="text-stone-400">[C] {CAMERA_LABELS[hud.cameraMode]}</span>
+            <div className="mt-2 pt-1.5 border-t border-stone-700/70 flex items-center justify-between gap-3 text-[10px] uppercase tracking-[0.12em]">
+              <span className="text-teal-300 font-semibold">{hud.vehicleName}</span>
+              <span className="text-stone-400">[C] {CAMERA_LABELS[hud.cameraMode]}</span>
+            </div>
+            <div className="mt-1 text-[9px] uppercase tracking-[0.14em] text-stone-400">
+              [F] Exit · [Space] Handbrake
+            </div>
           </div>
-          <div className="mt-1 text-[9px] uppercase tracking-[0.14em] text-stone-400">
-            [F] Exit · [Space] Handbrake
-          </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 }

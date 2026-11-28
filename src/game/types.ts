@@ -134,6 +134,7 @@ export interface SaveData {
     maxWantedEscaped: number;
   };
   settings: GameSettings;
+  vehicleConditions: Record<string, number>;
   savedAt: number;
 }
 
@@ -174,6 +175,8 @@ export interface HudSnapshot {
   wantedCooldownRatio: number; // 0..1
   inVehicle: boolean;
   vehicleName: string;
+  vehicleCondition: number;
+  vehicleConditionLabel: string;
   speedKmh: number;
   gear: string;
   handbrake: boolean;
@@ -194,6 +197,7 @@ export interface HudSnapshot {
   notification: HudNotification | null;
   completedMissionIds: string[];
   unlockedVehicleIds: string[];
+  vehicleConditions: Record<string, number>;
   activeMissionId: string | null;
   gameOverSummary: GameOverSummary | null;
   pointerLocked: boolean;
