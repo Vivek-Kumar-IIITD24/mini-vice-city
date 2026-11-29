@@ -1,0 +1,901 @@
+# MINI VICE CITY — PHASE 2G-3C
+## Dynamic World Events: Street-Racing Encounters, AI Challengers & Competitive Races
+
+You are continuing development of the existing MINI VICE CITY project.
+
+Your task is to IMPLEMENT this stage directly in the actual project files using Google AI Studio Build mode.
+
+**Do not provide code snippets in chat. Inspect, edit, test, and build the actual project.**
+
+Phase 2G-3A introduced the Dynamic Event framework.
+Phase 2G-3B implemented Road Incidents, including accidents, stranded vehicles, and blocked lanes.
+
+Now implement the second concrete category:
+
+`DynamicEventCategory.StreetRace`
+
+The objective is to make the city feel like a living street-racing environment where the player can encounter rival drivers, accept challenges, compete through real streets, pass checkpoints, and earn rewards.
+
+This must be real playable gameplay, not a collection of decorative cars or fake race notifications.
+
+---
+
+# 1. Inspect the current implementation before editing
+
+Read and understand the actual current files on the active branch.
+
+Pay particular attention to:
+
+### Dynamic event architecture
+- `src/game/events/eventTypes.ts`
+- `src/game/events/eventLifecycle.ts`
+- `src/game/events/eventPersistence.ts`
+- `src/game/events/spawnDirector.ts`
+- `src/game/events/dynamicEventManager.ts`
+
+### Existing road incident implementation
+- `src/game/events/roadIncidentData.ts`
+- `src/game/events/roadIncidentSystem.ts`
+- `src/game/events/roadIncidentVisuals.ts`
+
+### Game systems
+- `src/game/core/gameEngine.ts`
+- `src/game/core/math.ts`
+- `src/game/core/input.ts`
+- `src/game/types.ts`
+- `src/game/vehicles/vehiclePhysics.ts`
+- `src/game/vehicles/vehicleModels.ts`
+- `src/game/world/cityData.ts`
+- `src/game/world/worldCollision.ts`
+- `src/game/traffic/trafficSystem.ts`
+- `src/game/police/policeSystem.ts`
+- `src/ui/GameHud.tsx`
+- `src/ui/Minimap.tsx`
+- `src/App.tsx`
+
+Inspect how the Phase 2G-3B system:
+
+- Creates a dedicated event system.
+- Registers category handlers.
+- Creates and disposes of Three.js scenes.
+- Exposes vehicle footprints.
+- Integrates with `collectVehicleFootprints()`.
+- Uses `DynamicEventWorldSnapshot.actionJustPressed`.
+- Uses Key E for roadside interactions while Key F handles vehicle enter/exit.
+- Exposes active-event data to the HUD and minimap.
+- Handles pause, mission cancellation, save/load, and cleanup.
+
+Inspect the actual vehicle physics API, especially `createInitialVehicleState()` and `stepVehiclePhysics()`.
+
+**Do not invent APIs or assume a source file contains functionality without reading it.**
+
+Build upon the existing architecture. Do not create another event manager or game loop.
+
+---
+
+# 2. Scope and gameplay concept
+
+Implement spontaneous street-racing challenges with civilian rival drivers.
+
+The basic player experience should be:
+
+1. The player explores the city.
+2. A street-racing challenge becomes available in a suitable district.
+3. The player discovers the challenge through the minimap and visible rival vehicles or a start-line marker.
+4. The player approaches the race start area in a vehicle.
+5. The game displays a contextual challenge prompt.
+6. The player stops near the start line and presses E to accept.
+7. Rival drivers line up.
+8. A visual and audio countdown begins.
+9. The race starts.
+10. The player follows a sequence of road checkpoints.
+11. AI opponents compete using believable vehicle movement.
+12. The finish line determines the player's placement.
+13. The player receives a placement-based reward and result notification.
+14. Race vehicles, markers, and temporary objects are cleaned up.
+15. The event enters its normal cooldown and persistence lifecycle.
+
+The race must be optional. Driving past a rival must not unintentionally start a race.
+
+Do not implement story missions or a separate race-menu system.
+
+---
+
+# 3. Five-district race coverage
+
+The actual internal district IDs are:
+
+| Internal ID | Display name |
+|---|---|
+| `DistrictId.OceanDrive` | Ocean Drive |
+| `DistrictId.Downtown` | Downtown Vice |
+| `DistrictId.Residential` | Coral Heights |
+| `DistrictId.Harbour` | Vice Industrial Harbour |
+| `DistrictId.Entertainment` | Neon Mile |
+
+Create at least **one properly playable street-racing event per district**.
+
+Prefer five distinct races with different route shapes, difficulty, and visual character.
+
+Suggested event IDs:
+
+- `street_race_ocean_sprint`
+- `street_race_downtown_run`
+- `street_race_coral_coastal`
+- `street_race_harbour_run`
+- `street_race_neon_night`
+
+These are suggested IDs. Use consistent naming if the existing conventions require a different format.
+
+### Route requirements
+
+Use the real city road grid and existing district boundaries.
+
+The current city uses `ROAD_COORDS` from `cityData.ts` and `getDistrictAt()` from `core/math.ts`.
+
+Routes must:
+
+- Follow paved roads.
+- Remain inside the intended district unless the race definition explicitly allows a district transition.
+- Avoid beaches, ocean, sidewalks, crosswalk-heavy areas, buildings, and inaccessible world boundaries.
+- Avoid Vice Tokens and Street Activity trigger locations.
+- Avoid existing roadside incident locations where practical.
+- Have a clear starting line and finish line.
+- Include at least 4 meaningful sequential checkpoints per race.
+- Have sufficient distance for a competitive race rather than a single short turn.
+- Include safe routes through corners and intersections.
+- Use sensible driving directions and lane positions.
+
+Do not blindly place arbitrary coordinates.
+
+Use actual city geometry and collision validation to confirm that each checkpoint, start position, finish position, and AI spawn location is valid.
+
+Create a route-validation test that verifies district membership, playable-world bounds, and reasonable obstacle clearance.
+
+### Route variety
+
+Do not make all five races identical straight lines.
+
+Use appropriate combinations of:
+
+- Straight sprints.
+- L-shaped road routes.
+- Multi-turn street routes.
+- Wider avenue sections.
+- Longer routes through the district's existing road network.
+
+A route can be point-to-point. A closed circuit is not mandatory.
+
+All checkpoint positions must be ordered correctly and must be reachable by the player and AI vehicles.
+
+---
+
+# 4. Dedicated StreetRaceSystem architecture
+
+Create a modular implementation inside:
+
+`src/game/events/`
+
+Suggested structure:
+
+- `streetRaceData.ts`
+- `streetRaceSystem.ts`
+- `streetRaceVisuals.ts`
+
+Follow the current project's conventions and adjust file names where appropriate.
+
+Separate the responsibilities of:
+
+1. Race event definitions and district routes.
+2. Race lifecycle and player progression.
+3. AI rival vehicle control.
+4. Checkpoint and finish-line detection.
+5. Three.js race props and visual feedback.
+6. Cleanup and temporary collision footprints.
+7. HUD and minimap projections.
+
+The existing `DynamicEventManager` remains the central lifecycle owner.
+
+Register the new system through:
+
+- `DynamicEventCategory.StreetRace`
+- `StreetRaceCategoryConfig`
+- `DynamicEventDefinition`
+- `DynamicEventHandler`
+
+The current `StreetRaceCategoryConfig` already includes:
+
+- `opponentCount`
+- `checkpointPositions`
+- `entryFee`
+
+Inspect the existing definition before extending it.
+
+Add only the minimum extra strongly typed configuration necessary for proper race implementation. Preserve compatibility with the other three event categories.
+
+Do not put the complete implementation inside `GameEngine`.
+
+---
+
+# 5. Optional challenge acceptance
+
+This is a critical gameplay requirement.
+
+The player must consciously accept a challenge.
+
+### Discovery
+
+When a street race becomes available:
+
+- Create the appropriate race discovery marker.
+- Make its location visible on the minimap.
+- Show the nearby rival vehicles or an appropriate start-line scene.
+- Avoid obstructing normal roads with stationary rival vehicles.
+
+When the player approaches the challenge in a vehicle, activate the event's staging state using the existing Dynamic Event Manager lifecycle.
+
+### Acceptance prompt
+
+Display a contextual prompt such as:
+
+`STREET RACE CHALLENGE — PRESS E TO ACCEPT`
+
+Acceptance requirements:
+
+- Player must be in a vehicle.
+- Player must be near the actual start line.
+- The player vehicle must be stopped or moving very slowly.
+- The interaction must use the existing Key E action.
+- The existing Key F enter/exit interaction must remain unaffected.
+- The challenge must not start just because the player drives through the activation radius.
+
+Use the existing `DynamicEventWorldSnapshot.actionJustPressed` input pathway.
+
+If the current event framework requires a small extension to support this interaction cleanly, implement it without changing existing Road Incident behavior.
+
+### Declining or ignoring
+
+The player must be free to ignore the challenge.
+
+Do not impose an entry fee in this stage unless the existing economy bridge can safely support atomic charging and refund behavior.
+
+A challenge ignored for too long should expire or return to its normal event lifecycle without issuing rewards.
+
+Do not automatically charge money or start a race on discovery.
+
+---
+
+# 6. Pre-race staging and countdown
+
+After the player accepts:
+
+1. Position rival vehicles at safe starting-grid locations.
+2. Ensure the player can line up safely.
+3. Show a short countdown: 3, 2, 1, GO!
+4. Start the race only after the countdown finishes.
+5. Begin the official race timer at GO.
+
+The countdown should be visible in the world and HUD.
+
+Use appropriate visual elements:
+
+- Start line painted or projected onto the road.
+- Starting gantry or simple race banner where practical.
+- Numbered countdown display.
+- Green GO indication.
+- Visible rival cars.
+- Appropriate checkpoint gates.
+
+Use restrained Three.js geometry and shared materials.
+
+Do not introduce expensive lighting or particle effects merely for decoration.
+
+The countdown must use delta time and freeze correctly during pause.
+
+A player who moves away before accepting should not start a race accidentally.
+
+---
+
+# 7. AI rival vehicles
+
+AI challengers are central to this phase.
+
+They must be actual moving 3D vehicles with believable driving behavior.
+
+### Vehicle models
+
+Reuse the existing vehicle model factory:
+
+`createVehicleMesh()`
+
+Inspect the existing available vehicle specifications, including:
+
+- `VEHICLE_CATALOG`
+- `CIVILIAN_SEDAN_SPEC`
+- Existing sedan, sports-car, and SUV models.
+
+Use appropriate existing vehicle models and color variations.
+
+Do not build placeholder boxes or simple cylinders as race cars.
+
+### AI route following
+
+Each rival should:
+
+- Follow the ordered checkpoint route.
+- Steer toward upcoming checkpoints.
+- Accelerate on straights.
+- Brake appropriately before corners.
+- Turn smoothly.
+- Respect road boundaries.
+- Avoid buildings and static obstacles.
+- Avoid other race opponents and stationary vehicles.
+- Avoid getting permanently stuck at a checkpoint.
+- Update the correct checkpoint index.
+- Detect the finish line properly.
+
+Use the existing vehicle physics infrastructure where appropriate.
+
+Prefer `createInitialVehicleState()` and `stepVehiclePhysics()` for rival movement if they integrate safely with the existing collision and vehicle systems.
+
+Do not duplicate or rewrite the entire player vehicle physics implementation.
+
+If a lightweight route-following controller is necessary, use the existing physics API for vehicle motion and steering inputs.
+
+### Difficulty and fairness
+
+Start with approximately 2–3 rivals per race.
+
+Rivals should have different driving skill profiles.
+
+Use balanced difficulty:
+
+- One slightly slower rival.
+- One competitive rival.
+- Optional harder rival where appropriate.
+
+Scale opponent performance sensibly against the player's current vehicle.
+
+Do not let a stock rival sports car automatically dominate every race simply because its catalog maximum speed is much greater than the player's SUV.
+
+Avoid aggressive rubber-banding.
+
+Use subtle, bounded pacing variation rather than teleporting rivals or changing their positions artificially.
+
+AI should be competitive but beatable.
+
+### Race movement
+
+Rival vehicles must:
+
+- Have believable acceleration and turning.
+- Move at appropriate road speeds.
+- Remain grounded.
+- Rotate correctly with heading.
+- Animate wheel rotation where supported.
+- Avoid sudden teleporting.
+- Avoid driving through buildings or the ocean.
+
+Update all animation through the existing gameplay delta time.
+
+---
+
+# 8. Checkpoint and race-progress system
+
+Implement a robust sequential checkpoint system.
+
+Each race definition has ordered checkpoint positions.
+
+The player must pass them in order.
+
+Requirements:
+
+- Checkpoint markers are visible and distinguishable.
+- The next required checkpoint is highlighted.
+- Previously passed checkpoints no longer count.
+- Future checkpoints cannot be collected out of order.
+- The finish line activates only after the final checkpoint.
+- Player movement uses swept-segment or equivalent robust crossing detection so high-speed driving cannot skip a checkpoint between frames.
+- Use an appropriate checkpoint radius or gate width.
+- Prevent repeated checkpoint registration.
+- Avoid false progress from simply standing near the checkpoint.
+- Handle route transitions and corners correctly.
+
+Track at least:
+
+- Current checkpoint index.
+- Total checkpoint count.
+- Race elapsed time.
+- Current race phase.
+- Player finish time.
+- Rival checkpoint indices.
+- Rival finish times.
+- Player placement.
+
+Use deterministic and testable progression logic.
+
+### Rival progress
+
+AI opponents must follow the same logical checkpoint order as the player.
+
+A rival cannot teleport to the finish or receive progress without physically moving through the route.
+
+Track rival completion time and progress.
+
+### Race finish
+
+When the player crosses the finish line:
+
+- Calculate the final placement.
+- Stop race progression.
+- Show the result.
+- Issue the correct reward once.
+- Clean up temporary race objects.
+- Enter the event's normal completion/cooldown lifecycle.
+
+If all rivals finish before the player, the player should still be allowed to finish within the event time limit, provided the race has not been abandoned or expired.
+
+Do not declare a victory merely because the player reached the finish after the AI opponents.
+
+---
+
+# 9. Race rules, failure, and rewards
+
+Use the existing Dynamic Event Manager and `DynamicEventActionContext`.
+
+Suggested initial balancing:
+
+| Parameter | Suggested value |
+|---|---:|
+| Opponents | 2–3 |
+| Activation radius | 18–22 m |
+| Acceptance radius | 4–6 m |
+| Maximum race duration | 150–210 seconds |
+| Challenge availability | 60–90 seconds |
+| Race cooldown | 300–420 seconds |
+| Countdown | 3 seconds |
+| Abandon radius | Suitable for full route length |
+
+These values are tuning guidelines. Validate them against the actual route lengths.
+
+### Placement-based rewards
+
+Use the existing reward bridge and `ctx.complete(bonusMoney)`.
+
+Suggested reward ranges:
+
+| Placement | Reward target |
+|---|---:|
+| 1st | $450–$650 |
+| 2nd | $250–$350 |
+| 3rd | $100–$200 |
+| No finish / failure | $0 |
+
+Choose a clear base reward plus bonus reward strategy compatible with the current event manager.
+
+Do not call the reward bridge directly from the race system.
+
+The manager must remain responsible for reward deduplication and persistence.
+
+### Failure conditions
+
+A race may fail when:
+
+- The player abandons the race route.
+- The player leaves the allowed race area for too long.
+- The event reaches its maximum duration.
+- The player exits the vehicle when the race requires driving.
+- The race is cancelled by a mission, game reset, or other existing lifecycle rule.
+
+A failed race must:
+
+- Pay no reward.
+- Clean up all opponent vehicles and race props.
+- Remove temporary collision footprints.
+- Remove active race HUD and minimap markers.
+- Enter cooldown according to the existing event lifecycle.
+
+Do not fail merely because the player slows down for a corner or briefly falls behind.
+
+---
+
+# 10. Traffic, vehicle collision, and police integration
+
+This is a critical integration area.
+
+The new rival cars must participate in the existing game-world vehicle systems.
+
+Inspect how `GameEngine.collectVehicleFootprints()` currently gathers:
+
+- Player-owned vehicles.
+- Traffic vehicles.
+- Police vehicles.
+- Road incident vehicles.
+
+Add street-racing rival footprints through the same established mechanism.
+
+Requirements:
+
+- Race cars must physically collide with the player.
+- AI traffic must detect race opponents as external vehicles.
+- Police and pedestrians must continue using the existing vehicle-footprint integration where applicable.
+- Rival cars must not pass through static buildings or road barriers.
+- Rivals should avoid one another when possible.
+- Race collisions must not introduce NaN positions, velocity explosions, or stuck vehicles.
+- When the race ends, temporary rival footprints must disappear immediately.
+- Normal traffic must resume cleanly after race cleanup.
+
+Use existing:
+
+- `ExternalVehicleFootprint`
+- `WorldCollisionRegistry`
+- `COLLISION_MASK`
+- `stepVehiclePhysics()`
+- Vehicle collision extents
+
+Do not expose private arrays or rewrite the TrafficSystem.
+
+Do not disable normal traffic during races.
+
+Do not modify normal player vehicle physics balance merely to make AI opponents work.
+
+### Race interactions with road incidents
+
+Avoid spawning street races directly on active Road Incident locations.
+
+Ensure a street race does not begin while the player is already resolving a road incident.
+
+If necessary, add a small category-aware spawn exclusion or conflict check without breaking the other dynamic event categories.
+
+---
+
+# 11. Race visuals and world presentation
+
+Use the project's existing high-quality Three.js visual style.
+
+Create a dedicated visual module for race-specific props.
+
+### Start area
+
+Where appropriate, create:
+
+- Road start-line markings.
+- A small racing banner or gantry.
+- Subtle neon race signage.
+- Countdown display.
+- Clear staging positions.
+
+### Checkpoints
+
+Create visible checkpoint gates using suitable geometry:
+
+- Distinct color for the next checkpoint.
+- Less prominent appearance for future checkpoints.
+- Clear completed-checkpoint feedback.
+- Distinct finish gate.
+
+The checkpoint must remain readable from the third-person driving camera at different speeds.
+
+Avoid excessive visual clutter.
+
+### Finish
+
+Provide a distinct finish-line visual and result feedback.
+
+### Visual optimization
+
+- Reuse geometries and materials.
+- Avoid creating new materials every frame.
+- Avoid large numbers of point lights.
+- Avoid expensive particle systems.
+- Respect existing weather, rain, wet roads, day/night lighting, reflections, and post-processing.
+- Ensure props are correctly positioned on the ground.
+- Ensure no visual objects obstruct unrelated gameplay.
+- Dispose per-event resources without destroying shared vehicle resources.
+
+The visual appearance should be consistent with the existing MINI VICE CITY world.
+
+---
+
+# 12. HUD and minimap
+
+Extend the existing UI instead of creating a separate unrelated interface.
+
+### Race HUD
+
+During a race, display:
+
+- Race name.
+- Current district.
+- Countdown state.
+- Race timer.
+- Current checkpoint / total checkpoints.
+- Player placement.
+- Rival progress or position information where useful.
+- Finish/result feedback.
+
+Example:
+
+`NEON MILE SPRINT`
+`CHECKPOINT 3 / 5`
+`POSITION 2 / 3`
+`TIME 00:24.8`
+
+Use a compact, readable presentation suitable for driving.
+
+Do not overlap:
+
+- Existing mission strip.
+- Road incident objective strip.
+- Health and money display.
+- Minimap.
+- Vehicle speedometer.
+- Existing interaction prompts.
+
+### Interaction prompts
+
+Display the race acceptance prompt only when the player meets the actual acceptance conditions.
+
+During the race, do not repeatedly display the acceptance prompt.
+
+### Minimap
+
+Use the existing dynamic-event minimap integration.
+
+Requirements:
+
+- Street-race discovery marker is visually distinct from Road Incidents.
+- Next checkpoint is shown during an active race.
+- Completed checkpoints do not remain active.
+- Finish marker is distinct.
+- All markers remain correctly clamped to the radar perimeter.
+- Existing mission, Street Activity, collectible, and Road Incident markers retain their behavior.
+
+Use category-specific colors and shapes consistent with the existing minimap implementation.
+
+Do not hard-code every event marker to the orange Road Incident appearance.
+
+---
+
+# 13. Audio feedback
+
+Use the existing `SoundEngine` and dynamic event audio bridge.
+
+Implement suitable procedural audio cues for:
+
+- Race discovery.
+- Challenge acceptance.
+- Countdown beeps.
+- GO signal.
+- Checkpoint reached.
+- Final-lap or near-finish feedback where appropriate.
+- Race victory.
+- Race defeat.
+
+Use the existing event cue infrastructure where possible.
+
+Add new typed cues only when necessary.
+
+All audio must:
+
+- Respect mute and effects volume.
+- Respect audio suspension and pause.
+- Avoid excessive repetition.
+- Avoid loud continuous playback.
+- Cleanly stop or release temporary resources.
+- Avoid external copyrighted sound assets.
+
+---
+
+# 14. Save and persistence compatibility
+
+Reuse the existing `SaveData.dynamicEvents` integration.
+
+Do not create another save key.
+
+Requirements:
+
+- Completed street-race history persists through the existing event manager.
+- Cooldowns persist correctly.
+- Completed race rewards cannot be issued again after reload.
+- Active race runtime state is not serialized as Three.js objects or vehicle references.
+- Unfinished races are handled safely during pause, reload, mission transition, and new game.
+- Legacy saves continue to load unchanged.
+- Road Incident history remains intact.
+
+Persist best race times only if this can be added cleanly through a safe additive save migration. It is optional and must not delay or destabilize core race functionality.
+
+---
+
+# 15. Performance and lifecycle management
+
+MINI VICE CITY already contains a substantial open-world scene.
+
+Requirements:
+
+- One existing game loop.
+- Delta-time-driven race simulation.
+- No `setInterval` or independent race animation loop.
+- No per-frame full-world search.
+- No unbounded arrays.
+- No unnecessary allocations in high-frequency updates.
+- Reuse route arrays and vehicle footprints where practical.
+- Bound the number of simultaneous races.
+- Avoid spawning duplicate opponent vehicles.
+- Prevent memory leaks.
+- Dispose temporary geometries/materials appropriately.
+- Ensure all rival vehicles are removed on complete, fail, expire, cancel, new game, and engine disposal.
+- Do not call global shared vehicle-resource disposal when one race ends.
+- Do not leave stale HUD state, markers, or collision references.
+
+Pause must freeze countdown, race time, checkpoints, and AI vehicle movement consistently.
+
+---
+
+# 16. Automated tests
+
+Add deterministic automated tests using the project's existing framework.
+
+At minimum, verify:
+
+### Race definition and route validation
+- At least one race exists for each district.
+- Every race uses the correct district ID.
+- Checkpoint coordinates are finite.
+- Checkpoint sequences are ordered.
+- Positions are inside playable bounds.
+- Routes avoid invalid collision positions.
+- Start and finish positions are valid.
+- Race IDs are unique.
+- Opponent counts and timings are valid.
+
+### Challenge acceptance
+- Race is discoverable.
+- Player must be in a vehicle.
+- Race does not start on proximity alone.
+- Pressing E in the valid acceptance area works.
+- Pressing E outside the acceptance area does nothing.
+- Driving past the start area does not accept the race.
+- Key F vehicle interaction remains unaffected.
+
+### Countdown
+- Countdown progresses using delta time.
+- Race does not begin before GO.
+- Pause freezes the countdown.
+- Countdown cannot start twice.
+
+### Player race progression
+- Correct sequential checkpoint progression.
+- Out-of-order checkpoints are ignored.
+- Swept crossing detects high-speed checkpoint passage.
+- Duplicate checkpoint crossings do not count twice.
+- Finish cannot be crossed before all checkpoints.
+- Final time and placement are calculated correctly.
+
+### AI opponents
+- AI vehicles follow their route.
+- AI checkpoint progress is sequential.
+- AI can reach the finish.
+- AI movement is deterministic in unit tests.
+- AI vehicles avoid static obstacles and other vehicles where supported.
+- AI positions and headings remain finite.
+- AI does not teleport.
+
+### Rewards and lifecycle
+- Correct rewards for first, second, and third place.
+- Failure issues no reward.
+- Rewards cannot be issued twice.
+- Event completes exactly once.
+- Event cooldown works.
+- Race objects and vehicles are cleaned up.
+- Collision footprints are removed after cleanup.
+
+### Integration and persistence
+- Existing Road Incident tests continue to pass.
+- Pause and resume work.
+- Mission cancellation cleans up a race.
+- Save/load preserves event history and cooldown.
+- New game resets appropriate race runtime state.
+- Existing Vice Tokens, Street Activities, vehicles, upgrades, and road incidents are unaffected.
+
+Do not delete, weaken, or skip earlier tests.
+
+---
+
+# 17. Browser gameplay verification
+
+Interactive QA is mandatory when the environment supports it.
+
+Use the project's existing development server and available headless Chromium/Playwright tooling.
+
+Verify:
+
+1. Title screen loads without errors.
+2. Free Roam starts normally.
+3. Street race markers appear.
+4. All five district routes can be discovered.
+5. Race challengers appear correctly.
+6. Challenge acceptance prompt appears.
+7. Passing through without pressing E does not start a race.
+8. Pressing E while stopped starts the countdown.
+9. The 3-2-1-GO sequence works.
+10. Rival cars move and follow the route.
+11. Checkpoint markers update in the correct order.
+12. Player placement updates.
+13. Finish detection works.
+14. Rewards are credited correctly.
+15. Rival cars and race props disappear after completion.
+16. Traffic returns to normal.
+17. Pause/resume freezes and resumes the race.
+18. Mission transition cleans up an unfinished race.
+19. Save/load does not duplicate completed race rewards.
+20. No console or page errors occur.
+
+Test at least one race to completion and one failed or abandoned race.
+
+Test at least one daytime and one nighttime race scene.
+
+Test the HUD at suitable desktop resolutions and verify that it does not obstruct the existing controls or minimap.
+
+**Do not claim browser QA unless the actual interactive tests were run.** If browser automation is unavailable, state the exact limitation and distinguish unit/build verification from gameplay verification.
+
+---
+
+# 18. Strict boundaries
+
+Do not implement:
+
+- Civilian escort or delivery missions.
+- Police encounter behavior changes.
+- New story missions.
+- New districts.
+- New player vehicles.
+- New garage systems.
+- Unrelated vehicle physics changes.
+- A separate race menu or career mode.
+- Online multiplayer.
+- Ghost racing or leaderboards requiring networking.
+- Artificial opponent teleportation.
+- Fake race completion or rewards.
+
+Preserve all previously completed phases:
+
+- 2D district architecture.
+- 2E world detail and collision.
+- 2F vehicle condition and upgrades.
+- 2G-1 Vice Tokens.
+- 2G-2 Speed Traps and Drift Zones.
+- 2G-3A Dynamic Event framework.
+- 2G-3B Road Incidents.
+
+Do not rewrite working systems or introduce regressions.
+
+---
+
+# 19. Final completion report
+
+When finished, report:
+
+1. Street-racing architecture.
+2. Race definitions and district coverage.
+3. Route design and validation.
+4. Opponent count and AI behavior.
+5. Challenge discovery and acceptance mechanics.
+6. Countdown and checkpoint progression.
+7. Finish placement calculation.
+8. Rewards and cooldowns.
+9. Traffic and collision integration.
+10. HUD and minimap changes.
+11. Audio changes.
+12. Persistence compatibility.
+13. Files created.
+14. Existing files modified.
+15. Exact automated test results.
+16. TypeScript/lint results.
+17. Production build results.
+18. Browser gameplay checks actually performed.
+19. Remaining limitations or known bugs.
+
+**Completion criteria:** Phase 2G-3C is complete only when the player can discover, accept, and finish real street races in all five districts against moving AI rivals, with correct checkpoint progression, fair placement, rewards, cleanup, and no regressions to the existing game.
+
+Implement Phase 2G-3C only. Do not begin Phase 2G-3D or civilian assistance encounters.

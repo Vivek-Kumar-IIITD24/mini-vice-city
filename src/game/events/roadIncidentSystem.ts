@@ -17,6 +17,7 @@ import {
   DynamicEventState,
   DynamicEventWorldSnapshot,
 } from './eventTypes';
+import { doesPointOverlapStreetRace } from './streetRaceData';
 import {
   RoadIncidentSceneLayout,
   buildRoadIncidentSceneLayout,
@@ -78,6 +79,23 @@ export class RoadIncidentSystem {
 
   public createHandler(): DynamicEventHandler {
     return {
+      canSpawn: (def, _world, occupiedInstances) => {
+        if (!occupiedInstances) return true;
+        for (let i = 0; i < occupiedInstances.length; i++) {
+          const other = occupiedInstances[i];
+          if (
+            other.definition.category !== DynamicEventCategory.StreetRace ||
+            (other.state !== DynamicEventState.Available &&
+              other.state !== DynamicEventState.Active)
+          ) {
+            continue;
+          }
+          if (doesPointOverlapStreetRace(other.definition, def.position.x, def.position.z, 28)) {
+            return false;
+          }
+        }
+        return true;
+      },
       onMakeAvailable: (inst) => {
         this.ensureLiveIncident(inst.definition);
       },

@@ -198,6 +198,66 @@ export function Minimap({
           ctx.restore();
         }
       } else if (b.kind === 'event') {
+        if (b.eventCategory === 'street_race') {
+          if (b.markerRole === 'race_rival') {
+            if (bx >= 3 && bx <= w - 3 && by >= 3 && by <= h - 3) {
+              ctx.fillStyle = b.color || '#f43f5e';
+              ctx.strokeStyle = '#090b12';
+              ctx.lineWidth = 1.4;
+              ctx.beginPath();
+              ctx.arc(bx, by, 3.2, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+            }
+          } else {
+            const dx = bx - cx;
+            const dy = by - cy;
+            const maxR = cx - 8;
+            const dist = Math.hypot(dx, dy);
+            if (dist > maxR && dist > 0.001) {
+              bx = cx + (dx / dist) * maxR;
+              by = cy + (dy / dist) * maxR;
+            }
+            ctx.save();
+            ctx.translate(bx, by);
+            if (b.markerRole === 'race_checkpoint') {
+              ctx.fillStyle = '#22d3ee';
+              ctx.strokeStyle = '#090b12';
+              ctx.lineWidth = 1.6;
+              ctx.beginPath();
+              ctx.arc(0, 0, 4.6, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.stroke();
+              ctx.fillStyle = '#f8fafc';
+              ctx.beginPath();
+              ctx.arc(0, 0, 1.8, 0, Math.PI * 2);
+              ctx.fill();
+            } else if (b.markerRole === 'race_finish') {
+              ctx.rotate(Math.PI / 4);
+              ctx.fillStyle = '#10b981';
+              ctx.strokeStyle = '#090b12';
+              ctx.lineWidth = 1.8;
+              ctx.fillRect(-4.6, -4.6, 9.2, 9.2);
+              ctx.strokeRect(-4.6, -4.6, 9.2, 9.2);
+              ctx.fillStyle = '#f8fafc';
+              ctx.fillRect(-2, -2, 2, 2);
+              ctx.fillRect(0, 0, 2, 2);
+            } else {
+              // race_start: distinct cyan diamond with checkered center
+              ctx.rotate(Math.PI / 4);
+              ctx.fillStyle = '#22d3ee';
+              ctx.strokeStyle = '#090b12';
+              ctx.lineWidth = 1.8;
+              ctx.fillRect(-4.6, -4.6, 9.2, 9.2);
+              ctx.strokeRect(-4.6, -4.6, 9.2, 9.2);
+              ctx.fillStyle = '#090b12';
+              ctx.fillRect(-1.8, -1.8, 3.6, 3.6);
+            }
+            ctx.restore();
+          }
+          continue;
+        }
+
         const dx = bx - cx;
         const dy = by - cy;
         const maxR = cx - 8;

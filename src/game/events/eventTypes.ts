@@ -43,7 +43,12 @@ export type DynamicEventAudioCue =
   | 'event_start'
   | 'event_progress'
   | 'event_complete'
-  | 'event_fail';
+  | 'event_fail'
+  | 'race_countdown'
+  | 'race_go'
+  | 'race_checkpoint'
+  | 'race_win'
+  | 'race_loss';
 
 export interface DynamicEventRewardConfig {
   readonly money: number;
@@ -79,10 +84,22 @@ export interface RoadIncidentCategoryConfig {
   readonly clearanceRadius?: number;
 }
 
+export interface StreetRaceCheckpointSpec {
+  readonly x: number;
+  readonly z: number;
+  readonly radius: number;
+  readonly label?: string;
+}
+
 export interface StreetRaceCategoryConfig {
   readonly kind: DynamicEventCategory.StreetRace;
   readonly opponentCount: number;
-  readonly checkpointPositions?: readonly Vec2[];
+  readonly startHeading: number;
+  readonly checkpointPositions: readonly StreetRaceCheckpointSpec[];
+  readonly finishPosition: StreetRaceCheckpointSpec;
+  readonly aiWaypoints?: readonly Vec2[];
+  readonly countdownDurationSec?: number;
+  readonly routeCorridorRadius?: number;
   readonly entryFee?: number;
 }
 
@@ -193,6 +210,11 @@ export interface DynamicEventHandler {
   canSpawn?(
     definition: DynamicEventDefinition,
     world: Readonly<DynamicEventWorldSnapshot>,
+    occupiedInstances?: readonly DynamicEventRuntimeInstance[],
+  ): boolean;
+  canActivate?(
+    instance: Readonly<DynamicEventRuntimeInstance>,
+    world: Readonly<DynamicEventWorldSnapshot>,
   ): boolean;
   onMakeAvailable?(
     instance: Readonly<DynamicEventRuntimeInstance>,
@@ -237,6 +259,13 @@ export interface DynamicEventHostBridge {
 /**
  * Clean minimap marker projection exposed for future minimap integration.
  */
+export type DynamicEventMarkerRole =
+  | 'event'
+  | 'race_start'
+  | 'race_checkpoint'
+  | 'race_finish'
+  | 'race_rival';
+
 export interface DynamicEventMinimapMarker {
   readonly eventId: string;
   readonly category: DynamicEventCategory;
@@ -245,10 +274,21 @@ export interface DynamicEventMinimapMarker {
   readonly z: number;
   readonly label: string;
   readonly color: string;
+  readonly markerRole?: DynamicEventMarkerRole;
+}
+
+export interface StreetRaceHudMeta {
+  readonly phase: 'countdown' | 'racing';
+  readonly countdownValue: number | null; // 3 | 2 | 1 | 0 (0 = GO!)
+  readonly placement: number; // 1..totalRacers
+  readonly totalRacers: number;
+  readonly checkpointIndex: number; // 0..totalCheckpoints (== totalCheckpoints when heading to finish)
+  readonly totalCheckpoints: number;
+  readonly raceElapsedSec: number;
 }
 
 /**
- * Clean HUD summary projection exposed for future active-event UI integration.
+ * Clean HUD summary projection exposed for active-event UI integration.
  */
 export interface DynamicEventHudSummary {
   readonly eventId: string;
@@ -259,6 +299,7 @@ export interface DynamicEventHudSummary {
   readonly progress: number;
   readonly objectiveText: string | null;
   readonly remainingSec: number | null;
+  readonly streetRace?: StreetRaceHudMeta;
 }
 
 export type DynamicEventPositionValidator = (

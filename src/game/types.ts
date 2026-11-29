@@ -198,6 +198,7 @@ export interface MinimapBlip {
   activityType?: StreetActivityType;
   medal?: StreetActivityMedal;
   eventCategory?: string;
+  markerRole?: 'event' | 'race_start' | 'race_checkpoint' | 'race_finish' | 'race_rival';
 }
 
 export interface ActiveDynamicEventHud {
@@ -208,6 +209,15 @@ export interface ActiveDynamicEventHud {
   progress: number;
   objectiveText: string | null;
   remainingSec: number | null;
+  streetRace?: {
+    phase: 'countdown' | 'racing';
+    countdownValue: number | null;
+    placement: number;
+    totalRacers: number;
+    checkpointIndex: number;
+    totalCheckpoints: number;
+    raceElapsedSec: number;
+  };
 }
 
 export interface HudNotification {

@@ -3,6 +3,7 @@ import { CameraViewMode, HudSnapshot, WeatherType } from '../game/types';
 import { describeVehicleCondition } from '../game/vehicles/vehicleCondition';
 import { getCollectibleProgress } from '../game/collectibles/collectibleData';
 import { formatActivityMedalLabel } from '../game/activities/streetActivityData';
+import { formatRaceClock, formatStreetRaceOrdinal } from '../game/events/streetRaceData';
 import { Minimap } from './Minimap';
 
 interface GameHudProps {
@@ -87,34 +88,102 @@ export function GameHud({
           </div>
         )}
 
-        {hud.activeDynamicEvent && (
-          <div
-            className="border-l-[3px] border-orange-500 px-3.5 py-2"
-            style={{ backgroundColor: 'rgba(9, 12, 22, 0.84)' }}
-            aria-label={`Road Incident: ${hud.activeDynamicEvent.name}`}
-          >
-            <div className="flex items-center justify-between gap-3">
-              <span className="font-display text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400">
-                ROAD INCIDENT · {hud.activeDynamicEvent.name}
-              </span>
-              {hud.activeDynamicEvent.remainingSec !== null && (
-                <span
-                  className={`text-[11px] font-semibold tabular-nums ${
-                    hud.activeDynamicEvent.remainingSec < 20 ? 'text-rose-400' : 'text-orange-200'
-                  }`}
-                >
-                  {hud.activeDynamicEvent.remainingSec}s
+        {hud.activeDynamicEvent && (() => {
+          const ev = hud.activeDynamicEvent;
+          const sr = ev.streetRace;
+          if (sr) {
+            const posColor =
+              sr.placement === 1
+                ? 'text-amber-300'
+                : sr.placement <= 3
+                  ? 'text-emerald-300'
+                  : 'text-rose-400';
+            return (
+              <div
+                className="border-l-[3px] border-cyan-400 px-3.5 py-2.5 min-w-[260px]"
+                style={{ backgroundColor: 'rgba(9, 12, 22, 0.88)' }}
+                aria-label={`Street Race: ${ev.name}`}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <span className="font-display text-[10px] font-bold uppercase tracking-[0.16em] text-cyan-300">
+                    STREET RACE · {ev.name}
+                  </span>
+                  <span className="text-[11px] font-semibold tabular-nums text-stone-200">
+                    {formatRaceClock(sr.raceElapsedSec)}
+                  </span>
+                </div>
+                <div className="mt-1.5 flex items-center justify-between gap-4 text-xs font-display font-black uppercase tracking-[0.12em] tabular-nums">
+                  <span className={posColor}>
+                    POS {formatStreetRaceOrdinal(sr.placement)}/{sr.totalRacers}
+                  </span>
+                  <span className="text-cyan-200">
+                    CP {sr.checkpointIndex}/{sr.totalCheckpoints}
+                  </span>
+                </div>
+                {ev.objectiveText && (
+                  <p className="mt-1 text-[11px] text-stone-200 leading-snug">
+                    {ev.objectiveText}
+                  </p>
+                )}
+              </div>
+            );
+          }
+
+          return (
+            <div
+              className="border-l-[3px] border-orange-500 px-3.5 py-2"
+              style={{ backgroundColor: 'rgba(9, 12, 22, 0.84)' }}
+              aria-label={`Road Incident: ${ev.name}`}
+            >
+              <div className="flex items-center justify-between gap-3">
+                <span className="font-display text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400">
+                  ROAD INCIDENT · {ev.name}
                 </span>
+                {ev.remainingSec !== null && (
+                  <span
+                    className={`text-[11px] font-semibold tabular-nums ${
+                      ev.remainingSec < 20 ? 'text-rose-400' : 'text-orange-200'
+                    }`}
+                  >
+                    {ev.remainingSec}s
+                  </span>
+                )}
+              </div>
+              {ev.objectiveText && (
+                <p className="mt-0.5 text-xs text-stone-100 leading-snug">{ev.objectiveText}</p>
               )}
             </div>
-            {hud.activeDynamicEvent.objectiveText && (
-              <p className="mt-0.5 text-xs text-stone-100 leading-snug">
-                {hud.activeDynamicEvent.objectiveText}
-              </p>
-            )}
-          </div>
-        )}
+          );
+        })()}
       </div>
+
+      {/* STREET RACE COUNTDOWN BANNER (3 - 2 - 1 - GO!) */}
+      {hud.activeDynamicEvent?.streetRace &&
+        hud.activeDynamicEvent.streetRace.countdownValue !== null && (() => {
+          const cd = hud.activeDynamicEvent.streetRace.countdownValue;
+          const isGo = cd === 0;
+          return (
+            <div
+              className="fixed top-[28%] left-1/2 -translate-x-1/2 px-6 py-2.5 text-center border-2"
+              style={{
+                backgroundColor: 'rgba(9, 12, 22, 0.92)',
+                borderColor: isGo ? '#10b981' : '#22d3ee',
+              }}
+              aria-label={isGo ? 'Street race GO!' : `Street race countdown ${cd}`}
+            >
+              <div
+                className={`font-display text-4xl font-black uppercase tracking-[0.2em] tabular-nums leading-none ${
+                  isGo ? 'text-emerald-300' : cd === 1 ? 'text-amber-300' : 'text-cyan-300'
+                }`}
+              >
+                {isGo ? 'GO!' : cd}
+              </div>
+              <div className="mt-1 text-[10px] font-display font-bold uppercase tracking-[0.2em] text-stone-300">
+                {isGo ? 'RACE LIVE' : 'HOLD ON GRID'}
+              </div>
+            </div>
+          );
+        })()}
 
       {/* TOP-CENTER: Transient Mission / Discovery Notification */}
       {hud.notification && (

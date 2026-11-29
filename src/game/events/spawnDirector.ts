@@ -215,7 +215,7 @@ export class DynamicEventSpawnDirector {
       }
     }
 
-    if (handler?.canSpawn && !handler.canSpawn(def, world)) {
+    if (handler?.canSpawn && !handler.canSpawn(def, world, occupiedInstances)) {
       return false;
     }
 

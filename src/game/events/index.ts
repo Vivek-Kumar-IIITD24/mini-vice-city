@@ -11,6 +11,7 @@ export {
   type DynamicEventHandler,
   type DynamicEventHostBridge,
   type DynamicEventHudSummary,
+  type DynamicEventMarkerRole,
   type DynamicEventMinimapMarker,
   type DynamicEventPositionValidator,
   type DynamicEventRewardConfig,
@@ -22,6 +23,8 @@ export {
   type RoadIncidentCategoryConfig,
   type RoadIncidentStyle,
   type StreetRaceCategoryConfig,
+  type StreetRaceCheckpointSpec,
+  type StreetRaceHudMeta,
 } from './eventTypes';
 export {
   VALID_EVENT_TRANSITIONS,
@@ -81,3 +84,41 @@ export {
   disposeSharedRoadIncidentAssets as disposeRoadIncidentSharedResources,
   type RoadIncidentSystemOptions,
 } from './roadIncidentSystem';
+export {
+  STREET_RACES,
+  STREET_RACE_ACCEPT_MAX_SPEED_MS,
+  STREET_RACE_ACCEPT_RADIUS_M,
+  STREET_RACE_BASE_THIRD_PLACE_REWARD,
+  STREET_RACE_COUNTDOWN_SEC,
+  STREET_RACE_DEFAULT_CORRIDOR_RADIUS_M,
+  STREET_RACE_PROMPT_RADIUS_M,
+  advanceRaceCheckpointProgress,
+  buildStreetRaceGridLayout,
+  buildStreetRaceRivalTemplates,
+  computeAngleDelta,
+  computeHeadingToward,
+  distSqPointToSegment2D,
+  distanceToStreetRaceRoute,
+  doesPointOverlapStreetRace,
+  evaluateStreetRacePrompt,
+  formatRaceClock,
+  formatStreetRaceOrdinal,
+  getStreetRaceConfig,
+  getStreetRacePlacementPayout,
+  rankStreetRacers,
+  type RaceRankingParticipant,
+  type StreetRaceGridLayout,
+  type StreetRaceGridSlot,
+  type StreetRacePlacementPayout,
+  type StreetRaceRivalTemplate,
+} from './streetRaceData';
+export {
+  buildStreetRaceScene,
+  disposeSharedStreetRaceAssets,
+  type BuiltStreetRaceScene,
+} from './streetRaceVisuals';
+export {
+  StreetRaceSystem,
+  disposeSharedStreetRaceAssets as disposeStreetRaceSharedResources,
+  type StreetRaceSystemOptions,
+} from './streetRaceSystem';

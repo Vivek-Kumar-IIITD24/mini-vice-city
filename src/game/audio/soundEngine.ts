@@ -573,7 +573,17 @@ export class SoundEngine {
   }
 
   public playDynamicEventCue(
-    cue: 'event_available' | 'event_start' | 'event_progress' | 'event_complete' | 'event_fail',
+    cue:
+      | 'event_available'
+      | 'event_start'
+      | 'event_progress'
+      | 'event_complete'
+      | 'event_fail'
+      | 'race_countdown'
+      | 'race_go'
+      | 'race_checkpoint'
+      | 'race_win'
+      | 'race_loss',
   ): void {
     if (!this.ctx || !this.sfxGain || this.suspended) return;
     if (cue === 'event_complete') {
@@ -586,6 +596,102 @@ export class SoundEngine {
     }
 
     const now = this.ctx.currentTime;
+
+    if (cue === 'race_countdown') {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(523.25, now);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.11, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.18);
+      return;
+    }
+
+    if (cue === 'race_go') {
+      const notes = [783.99, 1046.5];
+      notes.forEach((freq, idx) => {
+        if (!this.ctx || !this.sfxGain) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = 1800;
+        const t = now + idx * 0.03;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.115, t + 0.015);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.36);
+      });
+      return;
+    }
+
+    if (cue === 'race_checkpoint') {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(659.25, now);
+      osc.frequency.exponentialRampToValueAtTime(987.77, now + 0.09);
+      gain.gain.setValueAtTime(0.001, now);
+      gain.gain.linearRampToValueAtTime(0.1, now + 0.01);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.18);
+      return;
+    }
+
+    if (cue === 'race_win') {
+      const chord = [523.25, 659.25, 783.99, 1046.5, 1318.51];
+      chord.forEach((freq, idx) => {
+        if (!this.ctx || !this.sfxGain) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = idx === chord.length - 1 ? 'sine' : 'triangle';
+        const t = now + idx * 0.06;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.12, t + 0.014);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.44);
+        osc.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.48);
+      });
+      return;
+    }
+
+    if (cue === 'race_loss') {
+      const notes = [392.0, 329.63, 261.63];
+      notes.forEach((freq, idx) => {
+        if (!this.ctx || !this.sfxGain) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        const t = now + idx * 0.085;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.08, t + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+        osc.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.25);
+      });
+      return;
+    }
+
     const notes =
       cue === 'event_start'
         ? [523.25, 659.25]

@@ -102,10 +102,14 @@ import { StreetActivitySystem } from '../activities/streetActivitySystem';
 import {
   DynamicEventCategory,
   DynamicEventManager,
+  DynamicEventState,
   DynamicEventWorldSnapshot,
   ROAD_INCIDENTS,
   RoadIncidentSystem,
+  STREET_RACES,
+  StreetRaceSystem,
   disposeRoadIncidentSharedResources,
+  disposeStreetRaceSharedResources,
 } from '../events';
 import { CinematicPostPipeline } from '../rendering/postProcessing';
 import { DynamicEnvironmentSystem } from '../rendering/environmentReflections';
@@ -208,6 +212,7 @@ export class GameEngine {
   private readonly collectibles: CollectibleSystem;
   private readonly streetActivities: StreetActivitySystem;
   private readonly roadIncidents: RoadIncidentSystem;
+  private readonly streetRaces: StreetRaceSystem;
   private readonly dynamicEvents: DynamicEventManager;
   private readonly dynamicEventSnapshot: DynamicEventWorldSnapshot;
   private readonly input: InputManager;
@@ -390,6 +395,36 @@ export class GameEngine {
     });
     this.scene.add(this.roadIncidents.root);
 
+    this.streetRaces = new StreetRaceSystem({
+      contactShadowMap: this.textures.contactShadowMap,
+      worldCollision: this.world.collision,
+      onStagePlayerVehicle: (x, z, heading) => {
+        if (!this.activeVehicle) return;
+        const gy = evaluateWorldGroundY(x, z);
+        this.activeVehicle.body = createInitialVehicleState(x, z, heading);
+        this.activeVehicle.rig.root.position.set(x, gy, z);
+        this.activeVehicle.rig.root.rotation.y = heading;
+        this.player.x = x;
+        this.player.z = z;
+        this.player.heading = heading;
+        this.cameraRig.snapToGameplay(x, gy, z, heading);
+        this.emitHudSnapshot();
+      },
+      getPlayerUpgrades: (specId) =>
+        specId ? this.getVehicleUpgrades(specId) : undefined,
+      onCheckpointBurst: (x, y, z, isFinish) => {
+        this.markers.spawnBurst(
+          x,
+          y,
+          z,
+          isFinish ? 26 : 16,
+          isFinish ? 0x10b981 : 0x22d3ee,
+          isFinish ? 8.5 : 6.2,
+        );
+      },
+    });
+    this.scene.add(this.streetRaces.root);
+
     this.dynamicEventSnapshot = {
       dt: 0,
       gameState: GameState.Title,
@@ -443,7 +478,12 @@ export class GameEngine {
       DynamicEventCategory.RoadIncident,
       this.roadIncidents.createHandler(),
     );
+    this.dynamicEvents.registerCategoryHandler(
+      DynamicEventCategory.StreetRace,
+      this.streetRaces.createHandler(),
+    );
     this.dynamicEvents.registerEvents(ROAD_INCIDENTS);
+    this.dynamicEvents.registerEvents(STREET_RACES);
     this.dynamicEvents.loadPersistence(this.saveData.dynamicEvents);
 
     // Mission state
@@ -651,6 +691,10 @@ export class GameEngine {
     const incidentFps = this.roadIncidents.getVehicleFootprints();
     for (let i = 0; i < incidentFps.length; i++) {
       out.push(incidentFps[i]);
+    }
+    const raceFps = this.streetRaces.getVehicleFootprints();
+    for (let i = 0; i < raceFps.length; i++) {
+      out.push(raceFps[i]);
     }
     return out;
   }
@@ -1355,11 +1399,19 @@ export class GameEngine {
     if (this.activeVehicle) {
       // DRIVING SIMULATION
       const v = this.activeVehicle;
-      const throttle = this.input.isHeld('KeyW') || this.input.isHeld('ArrowUp') ? 1 : 0;
-      const brake = this.input.isHeld('KeyS') || this.input.isHeld('ArrowDown') ? 1 : 0;
-      const steerLeft = this.input.isHeld('KeyA') || this.input.isHeld('ArrowLeft') ? 1 : 0;
-      const steerRight = this.input.isHeld('KeyD') || this.input.isHeld('ArrowRight') ? 1 : 0;
-      const handbrake = this.input.isHeld('Space');
+      const raceLaunchLocked = this.streetRaces.isPlayerLaunchLocked();
+      const throttle =
+        !raceLaunchLocked && (this.input.isHeld('KeyW') || this.input.isHeld('ArrowUp')) ? 1 : 0;
+      const brake = raceLaunchLocked
+        ? 1
+        : this.input.isHeld('KeyS') || this.input.isHeld('ArrowDown')
+          ? 1
+          : 0;
+      const steerLeft =
+        !raceLaunchLocked && (this.input.isHeld('KeyA') || this.input.isHeld('ArrowLeft')) ? 1 : 0;
+      const steerRight =
+        !raceLaunchLocked && (this.input.isHeld('KeyD') || this.input.isHeld('ArrowRight')) ? 1 : 0;
+      const handbrake = raceLaunchLocked || this.input.isHeld('Space');
 
       throttleActive = throttle > 0;
       brakingActive = brake > 0 || handbrake;
@@ -1823,10 +1875,12 @@ export class GameEngine {
       this.missionProgress.stage !== 'idle' && this.missionProgress.stage !== 'completed';
     evSnap.hasActiveStreetActivity = this.streetActivities.getActiveDriftZoneId() !== null;
     evSnap.actionJustPressed = eventActionPressed;
+    this.streetRaces.setFrameEnvironment(updatedFootprints, this.timeWeather.rainAmount);
     this.dynamicEvents.update(evSnap);
     this.roadIncidents.updateVisuals(dt, nightFactor, (sx, sy, sz, critical) => {
       this.markers.spawnSmokePuff(sx, sy, sz, critical);
     });
+    this.streetRaces.updateVisuals(dt, nightFactor);
 
     // Update Mission Progression & 3D World Markers
     this.updateMissionStep(dt, focusX, focusZ);
@@ -2074,6 +2128,16 @@ export class GameEngine {
     const eventMarkers = this.dynamicEvents.getMinimapMarkers();
     for (let i = 0; i < eventMarkers.length; i++) {
       const m = eventMarkers[i];
+      if (
+        m.category === DynamicEventCategory.StreetRace &&
+        m.state === DynamicEventState.Active
+      ) {
+        const raceBlips = this.streetRaces.getActiveRaceMinimapBlips(m.eventId);
+        for (let j = 0; j < raceBlips.length; j++) {
+          blips.push(raceBlips[j]);
+        }
+        continue;
+      }
       blips.push({
         x: m.x,
         z: m.z,
@@ -2081,6 +2145,7 @@ export class GameEngine {
         color: m.color,
         label: m.label,
         eventCategory: m.category,
+        markerRole: m.markerRole,
       });
     }
     if (missionTargetPos) {
@@ -2105,15 +2170,29 @@ export class GameEngine {
 
     let interactionPrompt: string | null = null;
     if (this.gameState === GameState.Playing) {
-      const eventPrompt = this.roadIncidents.getContextualPrompt({
-        activeEvent: this.dynamicEvents.getActiveEvent(),
+      const playerSpeedMs = this.activeVehicle
+        ? Math.hypot(this.activeVehicle.body.vx, this.activeVehicle.body.vz)
+        : 0;
+      const activeEvent = this.dynamicEvents.getActiveEvent();
+      const incidentPrompt = this.roadIncidents.getContextualPrompt({
+        activeEvent,
         playerX: px,
         playerZ: pz,
         inVehicle: this.activeVehicle !== null,
-        vehicleSpeedMs: this.activeVehicle
-          ? Math.hypot(this.activeVehicle.body.vx, this.activeVehicle.body.vz)
-          : 0,
+        vehicleSpeedMs: playerSpeedMs,
       });
+      const racePrompt = this.streetRaces.getContextualPrompt({
+        availableInstances: this.dynamicEvents.getAllInstances(),
+        activeEvent,
+        playerX: px,
+        playerZ: pz,
+        inVehicle: this.activeVehicle !== null,
+        vehicleSpeedMs: playerSpeedMs,
+        hasActiveMission:
+          this.missionProgress.stage !== 'idle' && this.missionProgress.stage !== 'completed',
+        hasActiveStreetActivity: this.streetActivities.getActiveDriftZoneId() !== null,
+      });
+      const eventPrompt = incidentPrompt ?? racePrompt;
       if (!this.activeVehicle && this.nearbyVehicle && eventPrompt) {
         interactionPrompt = `${eventPrompt} · [F] Enter ${this.nearbyVehicle.spec.name}`;
       } else if (eventPrompt) {
@@ -2178,7 +2257,9 @@ export class GameEngine {
       activeStreetActivity: this.streetActivities.getActiveHudSnapshot(
         this.saveData.streetActivityRecords,
       ),
-      activeDynamicEvent: this.dynamicEvents.getActiveHudSummary(),
+      activeDynamicEvent: this.streetRaces.enrichHudSummary(
+        this.dynamicEvents.getActiveHudSummary(),
+      ),
       activeMissionId: this.missionProgress.missionId,
       gameOverSummary: this.gameOverSummary,
       pointerLocked: this.input.isPointerLocked(),
@@ -2222,7 +2303,9 @@ export class GameEngine {
     this.streetActivities.dispose();
     this.dynamicEvents.dispose();
     this.roadIncidents.dispose();
+    this.streetRaces.dispose();
     disposeRoadIncidentSharedResources();
+    disposeStreetRaceSharedResources();
     for (const v of this.vehicles) v.rig.dispose();
     disposeSharedVehicleResources();
     this.postPipeline.dispose();

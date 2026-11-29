@@ -376,14 +376,25 @@ import {
   MAX_PERSISTED_EVENT_RECORDS,
   ROAD_INCIDENTS,
   RoadIncidentSystem,
+  STREET_RACES,
+  StreetRaceSystem,
+  advanceRaceCheckpointProgress,
   buildRoadIncidentSceneLayout,
+  buildStreetRaceGridLayout,
+  buildStreetRaceRivalTemplates,
   canTransitionEventState,
   createDefaultDynamicEventsSaveData,
   disposeRoadIncidentSharedResources,
+  disposeStreetRaceSharedResources,
+  distanceToStreetRaceRoute,
+  evaluateStreetRacePrompt,
   getRoadIncidentConfig,
   getRoadIncidentInteractionPoint,
+  getStreetRaceConfig,
+  getStreetRacePlacementPayout,
   isEventPositionValid,
   isGameplayStateEligibleForEvents,
+  rankStreetRacers,
   sanitizeDynamicEventsSaveData,
 } from '../events';
 import {
@@ -8888,6 +8899,435 @@ test('Phase 2G-3B: Incident vehicles collide cleanly with player car & pedestria
   disposeRoadIncidentSharedResources();
   world.dispose();
 });
+
+// ============================================================================
+// PHASE 2G-3C — DYNAMIC WORLD EVENTS: STREET-RACING ENCOUNTERS
+// ============================================================================
+
+test('Phase 2G-3C: All 5 district street races have valid road-only routes, grid slots, and collision clearance', () => {
+  assert.equal(STREET_RACES.length, 5);
+  const districts = new Set(STREET_RACES.map((r) => r.district));
+  assert.equal(districts.size, 5, 'Must cover all 5 districts');
+
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, createMockTextures());
+
+  for (const race of STREET_RACES) {
+    assert.equal(race.category, DynamicEventCategory.StreetRace);
+    assert.equal(race.requiresVehicle, true);
+    assert.equal(getDistrictAt(race.position.x, race.position.z), race.district);
+
+    const cfg = getStreetRaceConfig(race);
+    assert.ok(cfg.checkpointPositions.length >= 4, `${race.id} must have >= 4 checkpoints`);
+
+    // Check start line, grid slots, checkpoints, finish gate, and AI waypoints
+    const grid = buildStreetRaceGridLayout(race);
+    const pointsToCheck = [
+      { label: 'start', x: race.position.x, z: race.position.z },
+      { label: 'playerSlot', x: grid.playerSlot.x, z: grid.playerSlot.z },
+      ...grid.rivalSlots.map((s, idx) => ({ label: `rivalSlot_${idx}`, x: s.x, z: s.z })),
+      ...cfg.checkpointPositions.map((cp, idx) => ({ label: `cp_${idx}`, x: cp.x, z: cp.z })),
+      { label: 'finish', x: cfg.finishPosition.x, z: cfg.finishPosition.z },
+      ...(cfg.aiWaypoints ?? []).map((wp, idx) => ({ label: `wp_${idx}`, x: wp.x, z: wp.z })),
+    ];
+
+    for (const pt of pointsToCheck) {
+      assert.ok(
+        isPointInDrivingRoad(pt.x, pt.z, ROAD_WIDTH * 0.5),
+        `${race.id} ${pt.label} (${pt.x}, ${pt.z}) must sit on paved driving road`,
+      );
+      const col = world.collision.resolveCircle(
+        pt.x,
+        pt.z,
+        1.45,
+        COLLISION_MASK.DRIVABLE_VEHICLE,
+      );
+      assert.equal(
+        col.hit,
+        false,
+        `${race.id} ${pt.label} (${pt.x}, ${pt.z}) collided with static obstacle`,
+      );
+      const distFromStart = Math.hypot(pt.x - race.position.x, pt.z - race.position.z);
+      assert.ok(
+        typeof race.abandonRadius === 'number' && distFromStart + 25 <= race.abandonRadius,
+        `${race.id} abandonRadius (${race.abandonRadius}) must exceed route point ${pt.label} dist (${distFromStart.toFixed(1)})`,
+      );
+    }
+
+    // Verify grid slots do not overlap each other
+    const allSlots = [grid.playerSlot, ...grid.rivalSlots];
+    for (let i = 0; i < allSlots.length; i++) {
+      for (let j = i + 1; j < allSlots.length; j++) {
+        const d = Math.hypot(allSlots[i].x - allSlots[j].x, allSlots[i].z - allSlots[j].z);
+        assert.ok(d >= 4.2, `${race.id} grid slots ${i} and ${j} too close (${d.toFixed(2)}m)`);
+      }
+    }
+  }
+
+  world.dispose();
+});
+
+test('Phase 2G-3C: Street race [E] acceptance, speed/on-foot rejection, and clean expiration', () => {
+  const tex = createMockTextures();
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, tex);
+  let rewardTotal = 0;
+  let stagedCalls = 0;
+
+  const raceSystem = new StreetRaceSystem({
+    contactShadowMap: tex.contactShadowMap,
+    worldCollision: world.collision,
+    headless: true,
+    onStagePlayerVehicle: () => {
+      stagedCalls += 1;
+    },
+  });
+
+  const mgr = new DynamicEventManager({
+    hostBridge: {
+      grantReward: (amt) => {
+        rewardTotal += amt;
+        return true;
+      },
+      pushNotification: () => {},
+      playAudio: () => {},
+    },
+  });
+  mgr.registerCategoryHandler(DynamicEventCategory.StreetRace, raceSystem.createHandler());
+  mgr.registerEvents(STREET_RACES);
+
+  const raceDef = STREET_RACES[0];
+  assert.equal(mgr.makeEventAvailable(raceDef.id), true);
+  assert.equal(raceSystem.getLiveRaceCount(), 1);
+  assert.equal(
+    raceSystem.getVehicleFootprints().length,
+    getStreetRaceConfig(raceDef).opponentCount,
+    'Staged rival vehicles must publish collision footprints while race is Available',
+  );
+
+  const snap: DynamicEventWorldSnapshot = {
+    dt: 0.02,
+    gameState: GameState.Playing,
+    playerX: raceDef.position.x,
+    playerZ: raceDef.position.z,
+    playerHeading: 0,
+    playerHealth: 100,
+    inVehicle: true,
+    vehicleSpecId: 'veloce_gt',
+    vehicleSpeedMs: 18, // Driving past at speed!
+    vehicleCondition: 100,
+    district: raceDef.district,
+    wantedStars: 0,
+    timeHours: 19,
+    weather: WeatherType.Clear,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+    actionJustPressed: true,
+  };
+
+  // 1. Driving past at speed does NOT start race even if E pressed
+  mgr.update(snap);
+  assert.equal(mgr.getEventInstance(raceDef.id)?.state, DynamicEventState.Available);
+
+  // 2. Approaching on foot does NOT start race
+  snap.inVehicle = false;
+  snap.vehicleSpeedMs = 0;
+  mgr.update(snap);
+  assert.equal(mgr.getEventInstance(raceDef.id)?.state, DynamicEventState.Available);
+
+  // 3. Stopping in vehicle without pressing [E] shows prompt but does NOT start race
+  snap.inVehicle = true;
+  snap.vehicleSpeedMs = 0.5;
+  snap.actionJustPressed = false;
+  mgr.update(snap);
+  assert.equal(mgr.getEventInstance(raceDef.id)?.state, DynamicEventState.Available);
+  const prompt = raceSystem.getContextualPrompt({
+    availableInstances: mgr.getAllInstances(),
+    activeEvent: mgr.getActiveEvent(),
+    playerX: snap.playerX,
+    playerZ: snap.playerZ,
+    inVehicle: true,
+    vehicleSpeedMs: 0.5,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+  });
+  assert.ok(prompt && prompt.includes('[E]'), `Expected [E] prompt, got ${prompt}`);
+
+  // 4. Ignored race expires cleanly with $0 reward and cleans up all staged assets
+  assert.equal(mgr.expireEvent(raceDef.id), true);
+  assert.equal(raceSystem.getLiveRaceCount(), 0);
+  assert.equal(raceSystem.getVehicleFootprints().length, 0);
+  assert.equal(rewardTotal, 0);
+
+  // 5. Re-spawn and accept properly via [E]
+  assert.equal(mgr.makeEventAvailable(raceDef.id), true);
+  snap.actionJustPressed = true;
+  mgr.update(snap);
+  assert.equal(mgr.getEventInstance(raceDef.id)?.state, DynamicEventState.Active);
+  assert.equal(stagedCalls, 1);
+  assert.equal(raceSystem.isPlayerLaunchLocked(), true, 'Countdown must lock player launch');
+
+  mgr.dispose();
+  raceSystem.dispose();
+  disposeStreetRaceSharedResources();
+  world.dispose();
+});
+
+test('Phase 2G-3C: Countdown 3-2-1-GO!, pause freeze, swept checkpoints, and sequential ordering', () => {
+  const tex = createMockTextures();
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, tex);
+  const cues: string[] = [];
+
+  const raceSystem = new StreetRaceSystem({
+    contactShadowMap: tex.contactShadowMap,
+    worldCollision: world.collision,
+    headless: true,
+  });
+  const mgr = new DynamicEventManager({
+    hostBridge: {
+      grantReward: () => true,
+      pushNotification: () => {},
+      playAudio: (c) => cues.push(c),
+    },
+  });
+  mgr.registerCategoryHandler(DynamicEventCategory.StreetRace, raceSystem.createHandler());
+  mgr.registerEvents(STREET_RACES);
+
+  const raceDef = STREET_RACES[0];
+  const cfg = getStreetRaceConfig(raceDef);
+  const grid = buildStreetRaceGridLayout(raceDef);
+  assert.equal(mgr.makeEventAvailable(raceDef.id), true);
+
+  const snap: DynamicEventWorldSnapshot = {
+    dt: 0.05,
+    gameState: GameState.Playing,
+    playerX: raceDef.position.x,
+    playerZ: raceDef.position.z,
+    playerHeading: cfg.startHeading,
+    playerHealth: 100,
+    inVehicle: true,
+    vehicleSpecId: 'veloce_gt',
+    vehicleSpeedMs: 0,
+    vehicleCondition: 100,
+    district: raceDef.district,
+    wantedStars: 0,
+    timeHours: 15,
+    weather: WeatherType.Clear,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+    actionJustPressed: true,
+  };
+  mgr.update(snap);
+  snap.actionJustPressed = false;
+  snap.playerX = grid.playerSlot.x;
+  snap.playerZ = grid.playerSlot.z;
+
+  // Pause must freeze countdown completely
+  snap.gameState = GameState.Paused;
+  for (let i = 0; i < 40; i++) {
+    mgr.update(snap);
+  }
+  const pausedDebug = raceSystem.getLiveRaceDebugState(raceDef.id)!;
+  assert.equal(pausedDebug.phase, 'countdown');
+  assert.ok(pausedDebug.countdownRemainingSec > 2.9, 'Paused must freeze countdown timer');
+
+  // Resume Playing -> count down 3 -> 2 -> 1 -> GO!
+  snap.gameState = GameState.Playing;
+  for (let i = 0; i < 62; i++) {
+    mgr.update(snap);
+  }
+  const goDebug = raceSystem.getLiveRaceDebugState(raceDef.id)!;
+  assert.equal(goDebug.phase, 'racing');
+  assert.equal(raceSystem.isPlayerLaunchLocked(), false);
+  assert.ok(cues.includes('race_countdown') && cues.includes('race_go'));
+
+  // Test swept-segment progression rejects skipping ahead out of order
+  const skipRes = advanceRaceCheckpointProgress({
+    prevX: cfg.checkpointPositions[0].x,
+    prevZ: cfg.checkpointPositions[0].z,
+    currX: cfg.finishPosition.x,
+    currZ: cfg.finishPosition.z,
+    checkpointIndex: 1, // Currently targeting cp[1], NOT finish
+    checkpoints: cfg.checkpointPositions,
+    finish: cfg.finishPosition,
+  });
+  assert.equal(skipRes.finished, false, 'Must not finish before clearing all sequential checkpoints');
+
+  // Sequential pass through finish once all checkpoints cleared
+  const finRes = advanceRaceCheckpointProgress({
+    prevX: cfg.finishPosition.x,
+    prevZ: cfg.finishPosition.z + 12,
+    currX: cfg.finishPosition.x,
+    currZ: cfg.finishPosition.z - 12,
+    checkpointIndex: cfg.checkpointPositions.length,
+    checkpoints: cfg.checkpointPositions,
+    finish: cfg.finishPosition,
+  });
+  assert.equal(finRes.finished, true, 'Swept segment across finish line must detect crossing');
+
+  mgr.dispose();
+  raceSystem.dispose();
+  disposeStreetRaceSharedResources();
+  world.dispose();
+});
+
+test('Phase 2G-3C: AI rivals race via vehicle physics, placement & payout tiers, abandon/exit failure, and RoadIncident non-conflict', () => {
+  // 1. Payout tier verification
+  assert.equal(getStreetRacePlacementPayout(1, 4).totalMoney, 550);
+  assert.equal(getStreetRacePlacementPayout(2, 4).totalMoney, 300);
+  assert.equal(getStreetRacePlacementPayout(3, 4).totalMoney, 150);
+  assert.equal(getStreetRacePlacementPayout(4, 4).totalMoney, 0);
+  assert.equal(getStreetRacePlacementPayout(4, 4).isPodiumWin, false);
+
+  // Fair rival tuning scales cleanly with player car & upgrades
+  const stockRivals = buildStreetRaceRivalTemplates(STREET_RACES[1], 'bayside_titan');
+  const upgradedRivals = buildStreetRaceRivalTemplates(STREET_RACES[1], 'veloce_gt', {
+    engine: 3,
+    handling: 3,
+    brakes: 3,
+  });
+  assert.ok(
+    upgradedRivals[0].spec.maxSpeed > stockRivals[0].spec.maxSpeed,
+    'AI rivals should scale fairly to player vehicle performance',
+  );
+
+  // 2. Live AI physics simulation & placement payout integration
+  const tex = createMockTextures();
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, tex);
+  let awardedMoney = 0;
+  let grantCount = 0;
+
+  const raceSystem = new StreetRaceSystem({
+    contactShadowMap: tex.contactShadowMap,
+    worldCollision: world.collision,
+    headless: true,
+  });
+  const incidentSystem = new RoadIncidentSystem({
+    contactShadowMap: tex.contactShadowMap,
+    worldCollision: world.collision,
+    headless: true,
+  });
+
+  const mgr = new DynamicEventManager({
+    hostBridge: {
+      grantReward: (amt) => {
+        grantCount += 1;
+        awardedMoney += amt;
+        return true;
+      },
+      pushNotification: () => {},
+      playAudio: () => {},
+    },
+  });
+  mgr.registerCategoryHandler(DynamicEventCategory.StreetRace, raceSystem.createHandler());
+  mgr.registerCategoryHandler(DynamicEventCategory.RoadIncident, incidentSystem.createHandler());
+  mgr.registerEvents([...STREET_RACES, ...ROAD_INCIDENTS]);
+
+  // RoadIncident on ocean_sprint route (road_ocean_blocked at 64, -96) must be blocked while ocean_sprint is live
+  const oceanSprint = STREET_RACES[0];
+  assert.equal(mgr.makeEventAvailable(oceanSprint.id), true);
+  const blockedRoadDef = ROAD_INCIDENTS.find((r) => r.id === 'road_ocean_blocked')!;
+  const incidentHandler = incidentSystem.createHandler();
+  const dummyWorld: DynamicEventWorldSnapshot = {
+    dt: 0.05,
+    gameState: GameState.Playing,
+    playerX: oceanSprint.position.x,
+    playerZ: oceanSprint.position.z,
+    playerHeading: 0,
+    playerHealth: 100,
+    inVehicle: true,
+    vehicleSpecId: 'veloce_gt',
+    vehicleSpeedMs: 0,
+    vehicleCondition: 100,
+    district: oceanSprint.district,
+    wantedStars: 0,
+    timeHours: 14,
+    weather: WeatherType.Clear,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+    actionJustPressed: true,
+  };
+  assert.equal(
+    incidentHandler.canSpawn?.(blockedRoadDef, dummyWorld, mgr.getAllInstances()),
+    false,
+    'RoadIncident on an active/staged StreetRace route must not spawn',
+  );
+
+  // Activate ocean_sprint and run countdown + live AI racing for several seconds
+  mgr.update(dummyWorld);
+  dummyWorld.actionJustPressed = false;
+  for (let i = 0; i < 65; i++) mgr.update(dummyWorld); // finish 3s countdown
+
+  const cfg = getStreetRaceConfig(oceanSprint);
+  // Step AI rivals for 9 seconds while player drives checkpoints ahead for 1st place
+  for (let i = 0; i < 180; i++) {
+    mgr.update(dummyWorld);
+  }
+  const midRace = raceSystem.getLiveRaceDebugState(oceanSprint.id)!;
+  assert.ok(
+    midRace.rivals.every((r) => Math.hypot(r.x - oceanSprint.position.x, r.z - oceanSprint.position.z) > 25),
+    'AI rivals must genuinely drive down the route using vehicle physics after GO!',
+  );
+  assert.ok(
+    midRace.rivals.some((r) => r.checkpointIndex >= 1),
+    'AI rivals must progress sequentially through race checkpoints',
+  );
+
+  // Drive player through remaining checkpoints in order to finish 1st (or current rank)
+  for (const cp of cfg.checkpointPositions) {
+    dummyWorld.playerX = cp.x;
+    dummyWorld.playerZ = cp.z;
+    mgr.update(dummyWorld);
+  }
+  dummyWorld.playerX = cfg.finishPosition.x;
+  dummyWorld.playerZ = cfg.finishPosition.z;
+  mgr.update(dummyWorld);
+
+  const afterInst = mgr.getEventInstance(oceanSprint.id)!;
+  assert.equal(afterInst.completionCount, 1);
+  assert.equal(grantCount, 1, 'Reward must be granted exactly once');
+  assert.ok(awardedMoney >= 150 && awardedMoney <= 550);
+  assert.equal(raceSystem.getLiveRaceCount(), 0, 'Completed race must clean up visuals/rivals immediately');
+  assert.equal(raceSystem.getVehicleFootprints().length, 0);
+
+  // Persistence round-trip check
+  const exported = mgr.exportPersistence();
+  const sanitized = sanitizeDynamicEventsSaveData(exported);
+  assert.equal(sanitized.records[oceanSprint.id]?.completions, 1);
+  assert.equal(sanitized.totalCompleted, 1);
+
+  // Exiting vehicle mid-race must cancel/fail cleanly with $0 extra money & zero lingering footprints
+  const downtownRace = STREET_RACES[1];
+  assert.equal(mgr.makeEventAvailable(downtownRace.id), true);
+  dummyWorld.playerX = downtownRace.position.x;
+  dummyWorld.playerZ = downtownRace.position.z;
+  dummyWorld.actionJustPressed = true;
+  mgr.update(dummyWorld);
+  assert.equal(mgr.getEventInstance(downtownRace.id)?.state, DynamicEventState.Active);
+
+  dummyWorld.actionJustPressed = false;
+  dummyWorld.inVehicle = false; // Player exits vehicle!
+  const moneyBeforeExit = awardedMoney;
+  mgr.update(dummyWorld);
+  assert.equal(awardedMoney, moneyBeforeExit, 'Exiting vehicle mid-race awards $0');
+  assert.equal(raceSystem.getLiveRaceCount(), 0);
+  assert.equal(raceSystem.getVehicleFootprints().length, 0);
+
+  // Reset for new game clears race history cleanly
+  mgr.resetForNewGame();
+  assert.equal(mgr.getTotalCompletedCount(), 0);
+  assert.equal(mgr.getEventInstance(oceanSprint.id)?.completionCount, 0);
+
+  mgr.dispose();
+  raceSystem.dispose();
+  incidentSystem.dispose();
+  disposeStreetRaceSharedResources();
+  disposeRoadIncidentSharedResources();
+  world.dispose();
+});
+
 
 
 

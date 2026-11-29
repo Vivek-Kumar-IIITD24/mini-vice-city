@@ -300,9 +300,12 @@ export class DynamicEventManager {
         dSq <= actRad * actRad &&
         (!def.requiresVehicle || world.inVehicle)
       ) {
-        if (this.activateEvent(inst.id, world)) {
-          availableCount = Math.max(0, availableCount - 1);
-          activeCount += 1;
+        const handler = this.resolveHandler(def);
+        if (!handler?.canActivate || handler.canActivate(inst, world)) {
+          if (this.activateEvent(inst.id, world)) {
+            availableCount = Math.max(0, availableCount - 1);
+            activeCount += 1;
+          }
         }
       }
     }
@@ -641,6 +644,8 @@ export class DynamicEventManager {
         z: inst.definition.position.z,
         label: inst.definition.name,
         color: EVENT_CATEGORY_MARKER_COLORS[inst.definition.category],
+        markerRole:
+          inst.definition.category === DynamicEventCategory.StreetRace ? 'race_start' : 'event',
       });
     }
     return this.markerBuffer;

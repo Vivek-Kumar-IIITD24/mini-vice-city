@@ -20,7 +20,7 @@ export function ControlsModal({ onClose }: { onClose: () => void }) {
         ['A / D', 'Steer left / right'],
         ['Space', 'Handbrake / Drift'],
         ['C', 'Switch Chase / Close / Hood camera'],
-        ['E', 'Clear blocked lane (when stopped)'],
+        ['E', 'Clear blocked lane / Accept street race'],
         ['F', 'Exit vehicle'],
         ['M / Esc', 'Mute audio / Pause & Garage'],
       ],
