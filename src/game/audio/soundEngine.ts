@@ -584,27 +584,29 @@ export class SoundEngine {
       this.playActivityResult('none', false, 0);
       return;
     }
-    if (cue === 'event_start') {
-      this.playDriftZoneStart();
-      return;
-    }
 
     const now = this.ctx.currentTime;
-    const notes = cue === 'event_available' ? [587.33, 880.0] : [659.25, 783.99];
+    const notes =
+      cue === 'event_start'
+        ? [523.25, 659.25]
+        : cue === 'event_available'
+          ? [587.33, 880.0]
+          : [659.25, 783.99];
+    const peakGain = cue === 'event_available' ? 0.055 : 0.08;
     notes.forEach((freq, idx) => {
       if (!this.ctx || !this.sfxGain) return;
       const osc = this.ctx.createOscillator();
       const gain = this.ctx.createGain();
-      osc.type = 'sine';
-      const t = now + idx * 0.05;
+      osc.type = cue === 'event_start' ? 'triangle' : 'sine';
+      const t = now + idx * 0.055;
       osc.frequency.setValueAtTime(freq, t);
       gain.gain.setValueAtTime(0.001, t);
-      gain.gain.linearRampToValueAtTime(0.075, t + 0.012);
-      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      gain.gain.linearRampToValueAtTime(peakGain, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.19);
       osc.connect(gain);
       gain.connect(this.sfxGain);
       osc.start(t);
-      osc.stop(t + 0.2);
+      osc.stop(t + 0.21);
     });
   }
 

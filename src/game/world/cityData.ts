@@ -158,6 +158,26 @@ export const VEHICLE_CATALOG: Record<string, VehicleSpec> = {
   },
 };
 
+export const CIVILIAN_SEDAN_SPEC: VehicleSpec = {
+  id: 'traffic_car',
+  name: 'City Cruiser',
+  subtitle: 'Traffic Vehicle',
+  kind: VehicleKind.Traffic,
+  color: 0x3b82f6,
+  accentColor: 0x1e293b,
+  maxSpeed: 15,
+  reverseSpeed: 6,
+  acceleration: 8,
+  braking: 16,
+  turnRate: 2.0,
+  grip: 7,
+  driftGrip: 3,
+  length: 4.35,
+  width: 1.94,
+  height: 1.38,
+  price: 0,
+};
+
 export const TRAFFIC_COLORS = [
   0x2b6cb0, // coastal blue
   0xe2e8f0, // pearl silver

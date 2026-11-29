@@ -192,11 +192,22 @@ export interface SaveData {
 export interface MinimapBlip {
   x: number;
   z: number;
-  kind: 'mission' | 'vehicle' | 'police' | 'activity' | 'collectible';
+  kind: 'mission' | 'vehicle' | 'police' | 'activity' | 'collectible' | 'event';
   color: string;
   label?: string;
   activityType?: StreetActivityType;
   medal?: StreetActivityMedal;
+  eventCategory?: string;
+}
+
+export interface ActiveDynamicEventHud {
+  eventId: string;
+  category: string;
+  name: string;
+  district: DistrictId;
+  progress: number;
+  objectiveText: string | null;
+  remainingSec: number | null;
 }
 
 export interface HudNotification {
@@ -255,6 +266,7 @@ export interface HudSnapshot {
   collectedCollectibleIds: string[];
   streetActivityRecords: Record<string, StreetActivityRecord>;
   activeStreetActivity: ActiveStreetActivityHud | null;
+  activeDynamicEvent: ActiveDynamicEventHud | null;
   activeMissionId: string | null;
   gameOverSummary: GameOverSummary | null;
   pointerLocked: boolean;

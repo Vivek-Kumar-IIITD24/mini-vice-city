@@ -791,6 +791,44 @@ export class WorldCollisionRegistry {
       category: bestCat,
     };
   }
+
+  /**
+   * Returns true if the horizontal segment (ax, az) -> (bx, bz) has unobstructed line of sight
+   * against static world colliders matching `mask` (and optional category filter).
+   */
+  public hasLineOfSight(
+    ax: number,
+    az: number,
+    bx: number,
+    bz: number,
+    mask: number,
+    blockingCategories?: readonly ColliderCategory[],
+  ): boolean {
+    if (
+      !Number.isFinite(ax) ||
+      !Number.isFinite(az) ||
+      !Number.isFinite(bx) ||
+      !Number.isFinite(bz)
+    ) {
+      return false;
+    }
+    const minX = Math.min(ax, bx) - 0.1;
+    const maxX = Math.max(ax, bx) + 0.1;
+    const minZ = Math.min(az, bz) - 0.1;
+    const maxZ = Math.max(az, bz) + 0.1;
+    this.queryIndices(minX, maxX, minZ, maxZ, mask, this.scratchIndices);
+
+    for (let i = 0; i < this.scratchIndices.length; i++) {
+      const s = this.shapes[this.scratchIndices[i]];
+      if (blockingCategories && !blockingCategories.includes(s.category)) {
+        continue;
+      }
+      if (segmentIntersectsShape(ax, az, bx, bz, s)) {
+        return false;
+      }
+    }
+    return true;
+  }
 }
 
 // =========================================================================
@@ -1133,6 +1171,122 @@ export function getVehicleCollisionExtents(spec: VehicleSpec): { halfW: number; 
     halfW: spec.width * 0.48,
     halfD: spec.length * 0.48,
   };
+}
+
+function segmentIntersectsAabb(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  minX: number,
+  maxX: number,
+  minZ: number,
+  maxZ: number,
+): boolean {
+  const dx = bx - ax;
+  const dz = bz - az;
+  let tMin = 0;
+  let tMax = 1;
+
+  if (Math.abs(dx) < 1e-8) {
+    if (ax < minX || ax > maxX) return false;
+  } else {
+    const invDx = 1 / dx;
+    let t1 = (minX - ax) * invDx;
+    let t2 = (maxX - ax) * invDx;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return false;
+  }
+
+  if (Math.abs(dz) < 1e-8) {
+    if (az < minZ || az > maxZ) return false;
+  } else {
+    const invDz = 1 / dz;
+    let t1 = (minZ - az) * invDz;
+    let t2 = (maxZ - az) * invDz;
+    if (t1 > t2) {
+      const tmp = t1;
+      t1 = t2;
+      t2 = tmp;
+    }
+    tMin = Math.max(tMin, t1);
+    tMax = Math.min(tMax, t2);
+    if (tMin > tMax) return false;
+  }
+
+  return tMin <= tMax;
+}
+
+function distSqPointToSegment(
+  px: number,
+  pz: number,
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+): number {
+  const vx = bx - ax;
+  const vz = bz - az;
+  const lenSq = vx * vx + vz * vz;
+  if (lenSq <= 1e-8) {
+    return (px - ax) * (px - ax) + (pz - az) * (pz - az);
+  }
+  const t = Math.max(0, Math.min(1, ((px - ax) * vx + (pz - az) * vz) / lenSq));
+  const cx = ax + vx * t;
+  const cz = az + vz * t;
+  return (px - cx) * (px - cx) + (pz - cz) * (pz - cz);
+}
+
+function segmentIntersectsShape(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  shape: WorldColliderShape,
+): boolean {
+  if (shape.kind === 'aabb') {
+    return segmentIntersectsAabb(ax, az, bx, bz, shape.minX, shape.maxX, shape.minZ, shape.maxZ);
+  }
+  if (shape.kind === 'obb') {
+    const dax = ax - shape.x;
+    const daz = az - shape.z;
+    const dbx = bx - shape.x;
+    const dbz = bz - shape.z;
+    const lax = dax * shape.cos - daz * shape.sin;
+    const laz = dax * shape.sin + daz * shape.cos;
+    const lbx = dbx * shape.cos - dbz * shape.sin;
+    const lbz = dbx * shape.sin + dbz * shape.cos;
+    return segmentIntersectsAabb(
+      lax,
+      laz,
+      lbx,
+      lbz,
+      -shape.halfW,
+      shape.halfW,
+      -shape.halfD,
+      shape.halfD,
+    );
+  }
+  if (shape.kind === 'circle') {
+    return distSqPointToSegment(shape.x, shape.z, ax, az, bx, bz) <= shape.radius * shape.radius;
+  }
+  // Capsule: sample endpoints and midpoint proximity + endpoints distance
+  const rSq = shape.radius * shape.radius;
+  for (let s = 0; s <= 4; s++) {
+    const t = s * 0.25;
+    const sx = ax + (bx - ax) * t;
+    const sz = az + (bz - az) * t;
+    if (distSqPointToSegment(sx, sz, shape.ax, shape.az, shape.bx, shape.bz) <= rSq) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // =========================================================================

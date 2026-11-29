@@ -20,6 +20,7 @@ export {
   type DynamicEventWorldSnapshot,
   type PoliceEncounterCategoryConfig,
   type RoadIncidentCategoryConfig,
+  type RoadIncidentStyle,
   type StreetRaceCategoryConfig,
 } from './eventTypes';
 export {
@@ -54,3 +55,29 @@ export {
   DynamicEventManager,
   type DynamicEventManagerOptions,
 } from './dynamicEventManager';
+export {
+  ROAD_INCIDENTS,
+  ROAD_INCIDENT_REWARDS,
+  buildRoadIncidentSceneLayout,
+  evaluateRoadIncidentInteractionPrompt,
+  getRoadIncidentConfig,
+  getRoadIncidentInteractionPoint,
+  getRoadIncidentObjectiveText,
+  type IncidentBarrierPlacement,
+  type IncidentConePlacement,
+  type IncidentDebrisPlacement,
+  type IncidentTrianglePlacement,
+  type IncidentVehiclePlacement,
+  type ResolvedRoadIncidentConfig,
+  type RoadIncidentSceneLayout,
+} from './roadIncidentData';
+export {
+  buildRoadIncidentScene,
+  disposeSharedRoadIncidentAssets,
+  type BuiltRoadIncidentScene,
+} from './roadIncidentVisuals';
+export {
+  RoadIncidentSystem,
+  disposeSharedRoadIncidentAssets as disposeRoadIncidentSharedResources,
+  type RoadIncidentSystemOptions,
+} from './roadIncidentSystem';

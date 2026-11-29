@@ -1,6 +1,5 @@
 import * as THREE from 'three';
-import { VehicleKind, VehicleSpec } from '../types';
-import { ROAD_COORDS, TRAFFIC_COLORS } from '../world/cityData';
+import { CIVILIAN_SEDAN_SPEC, ROAD_COORDS, TRAFFIC_COLORS } from '../world/cityData';
 import { TrafficSignalVisual } from '../world/cityBuilder';
 import { createVehicleMesh, VehicleRig } from '../vehicles/vehicleModels';
 import { dampAngle, distSq2D } from '../core/math';
@@ -29,26 +28,7 @@ interface TrafficCar {
 }
 
 const LANE_OFFSET = 3.2; // right-hand driving lane offset from road center
-
-const TRAFFIC_SEDAN_SPEC: VehicleSpec = {
-  id: 'traffic_car',
-  name: 'City Cruiser',
-  subtitle: 'Traffic Vehicle',
-  kind: VehicleKind.Traffic,
-  color: 0x3b82f6,
-  accentColor: 0x1e293b,
-  maxSpeed: 15,
-  reverseSpeed: 6,
-  acceleration: 8,
-  braking: 16,
-  turnRate: 2.0,
-  grip: 7,
-  driftGrip: 3,
-  length: 4.35,
-  width: 1.94,
-  height: 1.38,
-  price: 0,
-};
+const TRAFFIC_SEDAN_SPEC = CIVILIAN_SEDAN_SPEC;
 
 export class TrafficSystem {
   public readonly root = new THREE.Group();
@@ -229,24 +209,36 @@ export class TrafficSystem {
         }
       }
 
-      // 2b. Yield to or smoothly skirt parked / external vehicles ahead
+      // 2b. Yield to or smoothly skirt parked / external / road-incident vehicles ahead
       if (!shouldStop && externalVehicles) {
         for (let j = 0; j < externalVehicles.length; j++) {
           const ev = externalVehicles[j];
           if (ev.id === c.id) continue;
-          if (distSq2D(c.x, c.z, ev.x, ev.z) < 120) {
+          if (distSq2D(c.x, c.z, ev.x, ev.z) < 196) {
             const edx = ev.x - c.x;
             const edz = ev.z - c.z;
             const fwdDot = edx * fx + edz * fz;
             const signedSide = edx * rx + edz * rz;
             const sideAbs = Math.abs(signedSide);
-            if (fwdDot > 0.4 && fwdDot < 10.0) {
-              if (sideAbs < 1.25 + ev.halfW * 0.55) {
+
+            // Project oriented external footprint onto traffic forward and right vectors
+            const evCos = Math.cos(ev.heading);
+            const evSin = Math.sin(ev.heading);
+            const effHalfSide =
+              Math.abs(evCos * rx - evSin * rz) * ev.halfW +
+              Math.abs(evSin * rx + evCos * rz) * ev.halfD;
+            const effHalfFwd =
+              Math.abs(evCos * fx - evSin * fz) * ev.halfW +
+              Math.abs(evSin * fx + evCos * fz) * ev.halfD;
+
+            const maxLook = 9.5 + effHalfFwd;
+            if (fwdDot > 0.35 && fwdDot < maxLook) {
+              if (sideAbs < 0.98 + effHalfSide) {
                 shouldStop = true;
                 break;
-              } else if (sideAbs < 2.55) {
-                // Curb-parked vehicle like marina_titan near lane edge: nudge laterally away
-                avoidLaneShift = signedSide >= 0 ? -0.95 : 0.95;
+              } else if (sideAbs < 2.25 + effHalfSide) {
+                // Curb-parked or shoulder-stranded vehicle near lane edge: nudge laterally away
+                avoidLaneShift = signedSide >= 0 ? -1.25 : 1.25;
               }
             }
           }

@@ -60,6 +60,7 @@ const INITIAL_HUD: HudSnapshot = {
   collectedCollectibleIds: [],
   streetActivityRecords: createDefaultStreetActivityRecords(),
   activeStreetActivity: null,
+  activeDynamicEvent: null,
   activeMissionId: 'the_first_ride',
   gameOverSummary: null,
   pointerLocked: false,

@@ -63,28 +63,58 @@ export function GameHud({
         />
       )}
 
-      {/* TOP-LEFT: Active Mission Objective Strip */}
-      {hud.missionTitle && hud.missionObjective && (
-        <div
-          className="fixed top-5 left-5 max-w-sm border-l-[3px] border-amber-400 px-3.5 py-2.5"
-          style={{ backgroundColor: 'rgba(9, 12, 22, 0.84)' }}
-        >
-          <div className="flex items-center justify-between gap-4">
-            <span className="font-display text-[11px] font-bold uppercase tracking-[0.18em] text-amber-400">
-              {hud.missionTitle}
-            </span>
-            <div className="flex items-center gap-2 text-[11px] font-semibold tabular-nums text-stone-200">
-              {hud.missionProgressText && <span>{hud.missionProgressText}</span>}
-              {hud.missionTimerSec !== null && (
-                <span className={hud.missionTimerSec < 15 ? 'text-rose-400' : 'text-teal-300'}>
-                  {Math.ceil(hud.missionTimerSec)}s
+      {/* TOP-LEFT: Active Mission & Active Dynamic Event Objective Strips */}
+      <div className="fixed top-5 left-5 flex flex-col gap-2 max-w-sm">
+        {hud.missionTitle && hud.missionObjective && (
+          <div
+            className="border-l-[3px] border-amber-400 px-3.5 py-2.5"
+            style={{ backgroundColor: 'rgba(9, 12, 22, 0.84)' }}
+          >
+            <div className="flex items-center justify-between gap-4">
+              <span className="font-display text-[11px] font-bold uppercase tracking-[0.18em] text-amber-400">
+                {hud.missionTitle}
+              </span>
+              <div className="flex items-center gap-2 text-[11px] font-semibold tabular-nums text-stone-200">
+                {hud.missionProgressText && <span>{hud.missionProgressText}</span>}
+                {hud.missionTimerSec !== null && (
+                  <span className={hud.missionTimerSec < 15 ? 'text-rose-400' : 'text-teal-300'}>
+                    {Math.ceil(hud.missionTimerSec)}s
+                  </span>
+                )}
+              </div>
+            </div>
+            <p className="mt-1 text-xs text-stone-100 leading-snug">{hud.missionObjective}</p>
+          </div>
+        )}
+
+        {hud.activeDynamicEvent && (
+          <div
+            className="border-l-[3px] border-orange-500 px-3.5 py-2"
+            style={{ backgroundColor: 'rgba(9, 12, 22, 0.84)' }}
+            aria-label={`Road Incident: ${hud.activeDynamicEvent.name}`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <span className="font-display text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400">
+                ROAD INCIDENT · {hud.activeDynamicEvent.name}
+              </span>
+              {hud.activeDynamicEvent.remainingSec !== null && (
+                <span
+                  className={`text-[11px] font-semibold tabular-nums ${
+                    hud.activeDynamicEvent.remainingSec < 20 ? 'text-rose-400' : 'text-orange-200'
+                  }`}
+                >
+                  {hud.activeDynamicEvent.remainingSec}s
                 </span>
               )}
             </div>
+            {hud.activeDynamicEvent.objectiveText && (
+              <p className="mt-0.5 text-xs text-stone-100 leading-snug">
+                {hud.activeDynamicEvent.objectiveText}
+              </p>
+            )}
           </div>
-          <p className="mt-1 text-xs text-stone-100 leading-snug">{hud.missionObjective}</p>
-        </div>
-      )}
+        )}
+      </div>
 
       {/* TOP-CENTER: Transient Mission / Discovery Notification */}
       {hud.notification && (
@@ -305,7 +335,7 @@ export function GameHud({
         </div>
       </div>
 
-      {/* BOTTOM-CENTER: Contextual Interaction Prompt (On-Foot Only) */}
+      {/* BOTTOM-CENTER: Contextual Interaction Prompt (Vehicle Entry or Roadside Incident) */}
       {hud.interactionPrompt && (
         <div
           className="fixed bottom-7 left-1/2 -translate-x-1/2 px-4 py-2 border border-amber-400/75 text-xs font-display font-bold uppercase tracking-[0.15em] text-amber-200"

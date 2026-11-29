@@ -374,8 +374,14 @@ import {
   DynamicEventState,
   DynamicEventWorldSnapshot,
   MAX_PERSISTED_EVENT_RECORDS,
+  ROAD_INCIDENTS,
+  RoadIncidentSystem,
+  buildRoadIncidentSceneLayout,
   canTransitionEventState,
   createDefaultDynamicEventsSaveData,
+  disposeRoadIncidentSharedResources,
+  getRoadIncidentConfig,
+  getRoadIncidentInteractionPoint,
   isEventPositionValid,
   isGameplayStateEligibleForEvents,
   sanitizeDynamicEventsSaveData,
@@ -7824,6 +7830,7 @@ function createTestDynamicWorld(
     weather: WeatherType.Clear,
     hasActiveMission: false,
     hasActiveStreetActivity: false,
+    actionJustPressed: false,
     ...overrides,
   };
 }
@@ -8379,6 +8386,509 @@ test('Phase 2G-3A: Pause freeze, game-loop proximity activation, handler hooks, 
   mgr.update(drivingInside);
   assert.equal(activeTicks, ticksAtDispose);
 });
+
+test('Phase 2G-3B: Road incident definitions cover all 5 districts & 3 styles on clear, non-overlapping asphalt roads', () => {
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, createMockTextures());
+
+  assert.equal(ROAD_INCIDENTS.length, 15, 'Expected 3 road incidents across each of the 5 districts');
+
+  const seenIds = new Set<string>();
+  const districts = [
+    DistrictId.OceanDrive,
+    DistrictId.Downtown,
+    DistrictId.Residential,
+    DistrictId.Harbour,
+    DistrictId.Entertainment,
+  ];
+  const styles = ['accident', 'stranded_vehicle', 'blocked_lane'] as const;
+
+  const starterPositions = [
+    { x: 90.4, z: 46.5 },
+    { x: 25.5, z: -20 },
+    { x: 91.5, z: 84 },
+    { x: -88, z: 62 },
+    { x: layout.playerSpawn.x, z: layout.playerSpawn.z },
+  ];
+
+  for (const d of districts) {
+    const inDist = ROAD_INCIDENTS.filter((ev) => ev.district === d);
+    assert.ok(inDist.length >= 2, `District ${d} must have at least 2 road incidents`);
+    for (const s of styles) {
+      assert.ok(
+        inDist.some((ev) => getRoadIncidentConfig(ev).incidentStyle === s),
+        `District ${d} should cover style ${s}`,
+      );
+    }
+  }
+
+  for (const def of ROAD_INCIDENTS) {
+    assert.equal(seenIds.has(def.id), false, `Duplicate incident ID: ${def.id}`);
+    seenIds.add(def.id);
+    assert.equal(def.category, DynamicEventCategory.RoadIncident);
+    assert.equal(
+      getDistrictAt(def.position.x, def.position.z),
+      def.district,
+      `${def.id} must resolve to declared district ${def.district}`,
+    );
+    assert.ok(def.reward.money >= 150 && def.reward.money <= 350);
+    assert.ok(def.activationRadius >= 14 && def.availableDurationSec >= 60);
+    assert.ok((def.activeDurationSec ?? 0) >= 90 && def.cooldownSec >= 120);
+
+    // Must lie on driving road and outside protected intersection/crosswalk bands
+    assert.equal(
+      isPointInDrivingRoad(def.position.x, def.position.z, 0),
+      true,
+      `${def.id} center (${def.position.x}, ${def.position.z}) must lie on paved driving road`,
+    );
+    assert.equal(
+      isPointInProtectedRoadOrCrosswalk(def.position.x, def.position.z, layout.intersections),
+      false,
+      `${def.id} must stay clear of intersections & crosswalk bands`,
+    );
+
+    // No overlap with static world colliders
+    const cfg = getRoadIncidentConfig(def);
+    const centerHit = world.collision.resolveCircle(
+      def.position.x,
+      def.position.z,
+      cfg.clearanceRadius,
+      COLLISION_MASK.DRIVABLE_VEHICLE,
+    );
+    assert.equal(centerHit.hit, false, `${def.id} center hits static obstacle ${centerHit.hitId}`);
+
+    // Verify all layout vehicles, barriers, cones, and interaction point are obstacle-free
+    const sceneLayout = buildRoadIncidentSceneLayout(def);
+    for (const v of sceneLayout.vehicles) {
+      const ext = getVehicleCollisionExtents(v.spec);
+      const hullHit = world.collision.resolveVehicleHull(
+        v.x,
+        v.z,
+        v.heading,
+        v.spec.width,
+        v.spec.length,
+        COLLISION_MASK.DRIVABLE_VEHICLE,
+      );
+      assert.equal(
+        hullHit.hit,
+        false,
+        `${def.id} vehicle (${v.x.toFixed(1)}, ${v.z.toFixed(1)}, hw=${ext.halfW.toFixed(2)}) overlaps ${hullHit.hitId}`,
+      );
+    }
+    for (const b of sceneLayout.barriers) {
+      const barHit = world.collision.resolveVehicleHull(
+        b.x,
+        b.z,
+        b.heading,
+        b.width,
+        b.depth,
+        COLLISION_MASK.DRIVABLE_VEHICLE,
+      );
+      assert.equal(barHit.hit, false, `${def.id} barrier overlaps ${barHit.hitId}`);
+    }
+    const ip = sceneLayout.interactionPoint;
+    assert.equal(
+      world.collision.resolveCircle(ip.x, ip.z, 0.55, COLLISION_MASK.PLAYER).hit,
+      false,
+      `${def.id} interaction spot (${ip.x}, ${ip.z}) must be walkable`,
+    );
+
+    // Must not overlap Vice Tokens, Street Activities, or parked starter fleet
+    for (const tok of VICE_TOKENS) {
+      const dist = Math.hypot(def.position.x - tok.x, def.position.z - tok.z);
+      assert.ok(dist >= 10, `${def.id} too close to Vice Token ${tok.id} (${dist.toFixed(1)}m)`);
+    }
+    for (const act of STREET_ACTIVITIES) {
+      const dist = Math.hypot(def.position.x - act.x, def.position.z - act.z);
+      const minGap = act.type === 'drift_zone' ? 24 : 14;
+      assert.ok(dist >= minGap, `${def.id} too close to Street Activity ${act.id} (${dist.toFixed(1)}m)`);
+    }
+    for (const sp of starterPositions) {
+      const dist = Math.hypot(def.position.x - sp.x, def.position.z - sp.z);
+      assert.ok(dist >= 8, `${def.id} too close to parked fleet/spawn (${dist.toFixed(1)}m)`);
+    }
+  }
+
+  world.dispose();
+});
+
+test('Phase 2G-3B: Road incident gameplay lifecycle, LOS & vehicle gating, single reward, cleanup, pause freeze, and persistence', () => {
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, createMockTextures());
+  const incidentSystem = new RoadIncidentSystem({
+    contactShadowMap: createMockTextures().contactShadowMap,
+    worldCollision: world.collision,
+  });
+
+  let cash = 500;
+  let rewardGrants = 0;
+  const audioCues: string[] = [];
+  const notifications: string[] = [];
+
+  const mgr = new DynamicEventManager({
+    rng: createSeededRng(77),
+    spawnConfig: { spawnIntervalSec: 999 },
+    hostBridge: {
+      grantReward: (amount) => {
+        cash += amount;
+        rewardGrants += 1;
+        return true;
+      },
+      pushNotification: (title) => {
+        notifications.push(title);
+      },
+      playAudio: (cue) => {
+        audioCues.push(cue);
+      },
+    },
+  });
+  mgr.registerCategoryHandler(DynamicEventCategory.RoadIncident, incidentSystem.createHandler());
+  mgr.registerEvents(ROAD_INCIDENTS);
+
+  const accidentDef = ROAD_INCIDENTS.find((d) => d.id === 'road_ocean_accident')!;
+  const blockedDef = ROAD_INCIDENTS.find((d) => d.id === 'road_downtown_blocked')!;
+  const strandedDef = ROAD_INCIDENTS.find((d) => d.id === 'road_harbour_stranded')!;
+
+  // 1. Spawn accident -> visual scene & footprints appear, minimap marker projected
+  assert.equal(mgr.makeEventAvailable(accidentDef.id), true);
+  assert.equal(incidentSystem.getLiveIncidentCount(), 1);
+  assert.equal(incidentSystem.getVehicleFootprints().length, 2);
+  assert.equal(mgr.getMinimapMarkers().length, 1);
+  assert.equal(mgr.getMinimapMarkers()[0].category, DynamicEventCategory.RoadIncident);
+
+  // 2. Approach in vehicle within activationRadius -> transitions to Active, exposes HUD summary & exit prompt
+  const ipAcc = getRoadIncidentInteractionPoint(accidentDef);
+  mgr.update(
+    createTestDynamicWorld({
+      playerX: ipAcc.x,
+      playerZ: ipAcc.z + 2.0,
+      inVehicle: true,
+      vehicleSpeedMs: 0,
+      actionJustPressed: true, // pressing E inside car on an on-foot accident must NOT complete it
+    }),
+  );
+  assert.equal(mgr.getEventInstance(accidentDef.id)?.state, DynamicEventState.Active);
+  assert.equal(rewardGrants, 0, 'On-foot accident must not resolve while inside vehicle');
+  const activeHud = mgr.getActiveHudSummary();
+  assert.ok(activeHud !== null && activeHud.eventId === accidentDef.id);
+  const inCarPrompt = incidentSystem.getContextualPrompt({
+    activeEvent: mgr.getActiveEvent(),
+    playerX: ipAcc.x,
+    playerZ: ipAcc.z + 2.0,
+    inVehicle: true,
+    vehicleSpeedMs: 0,
+  });
+  assert.ok(inCarPrompt?.includes('[F]'), 'Should prompt player to exit vehicle [F]');
+
+  // 3. Blocked line-of-sight behind a building wall (e.g., behind Ocean Drive hotel) blocks [E] prompt
+  // Use a separate downtown incident where a building sits between player and target
+  assert.equal(
+    world.collision.hasLineOfSight(0, -66, 32, 0, COLLISION_MASK.ALL, ['building', 'container']),
+    false,
+    'Line of sight through Vice Tower must be blocked',
+  );
+
+  // 4. Exit vehicle on foot at interaction point -> [E] prompt shows and completes incident once
+  const onFootPrompt = incidentSystem.getContextualPrompt({
+    activeEvent: mgr.getActiveEvent(),
+    playerX: ipAcc.x,
+    playerZ: ipAcc.z + 1.5,
+    inVehicle: false,
+    vehicleSpeedMs: 0,
+  });
+  assert.ok(onFootPrompt?.includes('[E]'), 'On foot in range with clear LOS must prompt [E]');
+
+  mgr.update(
+    createTestDynamicWorld({
+      playerX: ipAcc.x,
+      playerZ: ipAcc.z + 1.5,
+      inVehicle: false,
+      vehicleSpeedMs: 0,
+      actionJustPressed: true,
+    }),
+  );
+  assert.equal(mgr.getEventInstance(accidentDef.id)?.state, DynamicEventState.Cooldown);
+  assert.equal(rewardGrants, 1);
+  assert.equal(cash, 500 + accidentDef.reward.money);
+  assert.equal(incidentSystem.getLiveIncidentCount(), 0, 'Scene must clean up immediately after completion');
+  assert.equal(incidentSystem.getVehicleFootprints().length, 0, 'Footprints must clear after completion');
+  assert.equal(mgr.getActiveHudSummary(), null);
+  assert.equal(mgr.getMinimapMarkers().length, 0);
+  assert.ok(audioCues.includes('event_complete'));
+
+  // 5. Blocked-lane incident can be cleared from a stopped vehicle, but NOT while speeding past
+  assert.equal(mgr.makeEventAvailable(blockedDef.id), true);
+  assert.equal(incidentSystem.getVehicleFootprints().length, 2); // 1 utility SUV + 1 barrier
+  const ipBlk = getRoadIncidentInteractionPoint(blockedDef);
+  // First frame activates within activationRadius; high speed must NOT resolve
+  mgr.update(
+    createTestDynamicWorld({
+      playerX: ipBlk.x,
+      playerZ: ipBlk.z - 2.0,
+      district: DistrictId.Downtown,
+      inVehicle: true,
+      vehicleSpeedMs: 14,
+      actionJustPressed: true,
+    }),
+  );
+  assert.equal(mgr.getEventInstance(blockedDef.id)?.state, DynamicEventState.Active);
+  assert.equal(rewardGrants, 1, 'Speeding past blocked lane must not trigger clearance');
+
+  // Stop beside obstruction and press [E] -> clears lane & grants reward
+  mgr.update(
+    createTestDynamicWorld({
+      playerX: ipBlk.x,
+      playerZ: ipBlk.z - 1.5,
+      district: DistrictId.Downtown,
+      inVehicle: true,
+      vehicleSpeedMs: 0.4,
+      actionJustPressed: true,
+    }),
+  );
+  assert.equal(mgr.getEventInstance(blockedDef.id)?.state, DynamicEventState.Cooldown);
+  assert.equal(rewardGrants, 2);
+  assert.equal(cash, 500 + accidentDef.reward.money + blockedDef.reward.money);
+  assert.equal(incidentSystem.getLiveIncidentCount(), 0);
+
+  // 6. Stranded vehicle abandoned beyond abandonRadius fails cleanly with $0 reward and cleans up visuals
+  assert.equal(mgr.makeEventAvailable(strandedDef.id), true);
+  mgr.update(
+    createTestDynamicWorld({
+      playerX: strandedDef.position.x,
+      playerZ: strandedDef.position.z + 5,
+      district: DistrictId.Harbour,
+      inVehicle: false,
+    }),
+  );
+  assert.equal(mgr.getEventInstance(strandedDef.id)?.state, DynamicEventState.Active);
+  const pausedElapsed = mgr.getEventInstance(strandedDef.id)!.stateElapsedSec;
+  mgr.update(
+    createTestDynamicWorld({
+      gameState: GameState.Paused,
+      playerX: strandedDef.position.x,
+      playerZ: strandedDef.position.z + 5,
+      actionJustPressed: true,
+    }),
+  );
+  assert.equal(
+    mgr.getEventInstance(strandedDef.id)!.stateElapsedSec,
+    pausedElapsed,
+    'Paused game state must freeze active incident timer',
+  );
+
+  // Move far away (> abandonRadius 55m) -> triggers fail & cleanup with no reward
+  mgr.update(
+    createTestDynamicWorld({
+      playerX: strandedDef.position.x + 80,
+      playerZ: strandedDef.position.z,
+      district: DistrictId.Downtown,
+    }),
+  );
+  assert.equal(mgr.getEventInstance(strandedDef.id)?.state, DynamicEventState.Cooldown);
+  assert.equal(rewardGrants, 2, 'Abandoning incident must issue $0');
+  assert.equal(incidentSystem.getLiveIncidentCount(), 0);
+  assert.equal(incidentSystem.getVehicleFootprints().length, 0);
+
+  // 7. Save/Load persistence contains plain JSON stats only (no Three.js objects)
+  const mem = new Map<string, string>();
+  const storage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+  };
+  const save = createDefaultSaveData();
+  save.money = cash;
+  save.dynamicEvents = mgr.exportPersistence();
+  const serialized = JSON.stringify(save.dynamicEvents);
+  assert.ok(!serialized.includes('BufferGeometry') && !serialized.includes('Mesh'));
+  assert.equal(persistSaveData(save, storage), true);
+  const reloaded = loadSaveData(storage);
+  assert.ok(reloaded !== null);
+  assert.equal(reloaded.dynamicEvents.totalCompleted, 2);
+  assert.equal(reloaded.dynamicEvents.records[accidentDef.id].completions, 1);
+  assert.equal(reloaded.dynamicEvents.records[blockedDef.id].completions, 1);
+  assert.equal(reloaded.dynamicEvents.records[strandedDef.id].failures, 1);
+
+  // 8. New-game reset clears persistence & live scenes cleanly
+  mgr.makeEventAvailable(accidentDef.id);
+  mgr.resetForNewGame();
+  assert.equal(incidentSystem.getLiveIncidentCount(), 0);
+  assert.equal(mgr.getTotalCompletedCount(), 0);
+
+  mgr.dispose();
+  incidentSystem.dispose();
+  disposeRoadIncidentSharedResources();
+  world.dispose();
+});
+
+test('Phase 2G-3B: Incident vehicles collide cleanly with player car & pedestrian, traffic yields smoothly, and passable lane stays open', () => {
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, createMockTextures());
+  const tex = createMockTextures();
+  const incidentSystem = new RoadIncidentSystem({
+    contactShadowMap: tex.contactShadowMap,
+    worldCollision: world.collision,
+    headless: true,
+  });
+
+  const mgr = new DynamicEventManager({
+    rng: createSeededRng(11),
+    spawnConfig: { spawnIntervalSec: 999 },
+  });
+  mgr.registerCategoryHandler(DynamicEventCategory.RoadIncident, incidentSystem.createHandler());
+  mgr.registerEvents(ROAD_INCIDENTS);
+
+  const blockedDef = ROAD_INCIDENTS.find((d) => d.id === 'road_downtown_blocked')!;
+  // road_downtown_blocked is at (0, -96), roadAxis='ew', laneOffset=+3.2 (south eastbound lane z=-92.8)
+  assert.equal(mgr.makeEventAvailable(blockedDef.id), true);
+  const footprints = incidentSystem.getVehicleFootprints();
+  assert.equal(footprints.length, 2);
+
+  // 1. Player driving directly into the blocked-lane vehicle must collide cleanly with external_vehicle
+  let car = createInitialVehicleState(-12, -92.8, -Math.PI / 2);
+  car.speed = 16;
+  car.vx = 16;
+  let hitIncident = false;
+  for (let i = 0; i < 40; i++) {
+    car = stepVehiclePhysics(
+      car,
+      VEHICLE_CATALOG.veloce_gt,
+      { throttle: 1, brake: 0, steer: 0, handbrake: false },
+      0.03,
+      layout.colliders,
+      0,
+      {
+        worldCollision: world.collision,
+        externalVehicles: footprints,
+        selfVehicleId: 'player_test_car',
+      },
+    );
+    if (car.hitExternalVehicleId?.startsWith('incident_')) {
+      hitIncident = true;
+      break;
+    }
+  }
+  assert.equal(hitIncident, true, 'Player car must physically collide with incident footprint');
+
+  // 2. Adjacent open lane (north westbound lane z=-99.2) remains fully passable!
+  let openCar = createInitialVehicleState(12, -99.2, Math.PI / 2);
+  openCar.speed = 14;
+  openCar.vx = -14;
+  let openHit = false;
+  for (let i = 0; i < 40; i++) {
+    openCar = stepVehiclePhysics(
+      openCar,
+      VEHICLE_CATALOG.veloce_gt,
+      { throttle: 1, brake: 0, steer: 0, handbrake: false },
+      0.03,
+      layout.colliders,
+      0,
+      {
+        worldCollision: world.collision,
+        externalVehicles: footprints,
+        selfVehicleId: 'player_open_car',
+      },
+    );
+    if (openCar.impactSpeed > 0.1 || Boolean(openCar.hitExternalVehicleId)) {
+      openHit = true;
+      break;
+    }
+  }
+  assert.equal(openHit, false, 'Opposite lane beside blocked-lane incident must stay cleanly drivable');
+  assert.ok(openCar.x < -4, 'Player vehicle in open lane must drive cleanly past the incident');
+
+  // 3. On-foot player cannot walk through incident vehicle footprint
+  const player = new PlayerController(tex.contactShadowMap);
+  const incVeh = footprints[0];
+  player.setPosition(incVeh.x - 4.2, incVeh.z, -Math.PI / 2);
+  for (let i = 0; i < 60; i++) {
+    player.update({
+      dt: 0.03,
+      moveForward: 1,
+      moveRight: 0,
+      sprint: true,
+      jumpJustPressed: false,
+      jumpHeld: false,
+      cameraYaw: -Math.PI / 2,
+      colliders: layout.colliders,
+      vehicleCircles: [],
+      worldCollision: world.collision,
+      vehicleFootprints: footprints,
+    });
+  }
+  const distFromCenter = Math.hypot(player.x - incVeh.x, player.z - incVeh.z);
+  assert.ok(
+    distFromCenter >= incVeh.halfD * 0.85,
+    `On-foot player must be blocked outside incident vehicle hull (dist=${distFromCenter.toFixed(2)})`,
+  );
+  player.dispose();
+
+  // 4. AI TrafficSystem yields/stops behind blocked-lane incident, and resumes smoothly after cleanup
+  const traffic = new TrafficSystem(tex.contactShadowMap, 1);
+  // Position the traffic sedan directly behind the blocked-lane barrier on z=-92.8 heading East (+X)
+  const internalCar = (traffic as unknown as {
+    cars: Array<{
+      x: number;
+      z: number;
+      heading: number;
+      speed: number;
+      cruiseSpeed: number;
+      axis: 'ns' | 'ew';
+      dir: 1 | -1;
+      roadIndex: number;
+      stopped: boolean;
+      turnCooldown: number;
+    }>;
+  }).cars[0];
+  internalCar.axis = 'ew';
+  internalCar.roadIndex = 0; // ROAD_COORDS[0] = -96
+  internalCar.dir = 1; // +X -> right lane = -96 + 3.2 = -92.8
+  internalCar.x = -11.5;
+  internalCar.z = -92.8;
+  internalCar.heading = -Math.PI / 2;
+  internalCar.speed = 10;
+  internalCar.turnCooldown = 99;
+
+  for (let i = 0; i < 45; i++) {
+    traffic.update(
+      0.04,
+      999,
+      999,
+      0,
+      [],
+      world.collision,
+      incidentSystem.getVehicleFootprints(),
+    );
+  }
+  assert.equal(internalCar.stopped, true, 'AI traffic car must stop behind blocked-lane incident');
+  assert.ok(internalCar.speed < 1.0, `Stopped traffic speed should drop near 0 (got ${internalCar.speed.toFixed(2)})`);
+  assert.ok(internalCar.x < -3.0, 'Traffic car must stop before hitting the barrier/vehicle');
+
+  // Clear incident -> traffic resumes driving cleanly
+  mgr.expireEvent(blockedDef.id);
+  assert.equal(incidentSystem.getVehicleFootprints().length, 0);
+  for (let i = 0; i < 45; i++) {
+    traffic.update(
+      0.04,
+      999,
+      999,
+      0,
+      [],
+      world.collision,
+      incidentSystem.getVehicleFootprints(),
+    );
+  }
+  assert.equal(internalCar.stopped, false, 'Traffic must resume once incident footprints are cleaned up');
+  assert.ok(internalCar.speed > 5.0, `Traffic must accelerate again after cleanup (got ${internalCar.speed.toFixed(2)})`);
+
+  traffic.dispose();
+  mgr.dispose();
+  incidentSystem.dispose();
+  disposeRoadIncidentSharedResources();
+  world.dispose();
+});
+
 
 
 

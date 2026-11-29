@@ -197,6 +197,33 @@ export function Minimap({
           }
           ctx.restore();
         }
+      } else if (b.kind === 'event') {
+        const dx = bx - cx;
+        const dy = by - cy;
+        const maxR = cx - 8;
+        const dist = Math.hypot(dx, dy);
+        if (dist > maxR && dist > 0.001) {
+          bx = cx + (dx / dist) * maxR;
+          by = cy + (dy / dist) * maxR;
+        }
+        // Distinct safety-orange warning triangle with dark border & exclamation dot
+        ctx.save();
+        ctx.translate(bx, by);
+        ctx.fillStyle = b.color || '#f97316';
+        ctx.strokeStyle = '#090b12';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(0, -5.6);
+        ctx.lineTo(5.2, 4.2);
+        ctx.lineTo(-5.2, 4.2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+
+        ctx.fillStyle = '#090b12';
+        ctx.fillRect(-0.8, -2.2, 1.6, 3.3);
+        ctx.fillRect(-0.8, 1.8, 1.6, 1.3);
+        ctx.restore();
       }
     }
 

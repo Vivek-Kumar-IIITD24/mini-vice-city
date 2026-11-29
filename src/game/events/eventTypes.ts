@@ -66,9 +66,16 @@ export interface DynamicEventSpawnConditions {
   readonly weight?: number;
 }
 
+export type RoadIncidentStyle = 'accident' | 'stranded_vehicle' | 'blocked_lane';
+
 export interface RoadIncidentCategoryConfig {
   readonly kind: DynamicEventCategory.RoadIncident;
-  readonly incidentStyle: 'accident' | 'stranded_vehicle' | 'blocked_lane';
+  readonly incidentStyle: RoadIncidentStyle;
+  readonly roadAxis?: 'ns' | 'ew';
+  readonly laneOffset?: number;
+  readonly requiresOnFoot?: boolean;
+  readonly interactionDistance?: number;
+  readonly interactionOffset?: Vec2;
   readonly clearanceRadius?: number;
 }
 
@@ -143,6 +150,7 @@ export interface DynamicEventWorldSnapshot {
   weather: WeatherType;
   hasActiveMission: boolean;
   hasActiveStreetActivity: boolean;
+  actionJustPressed: boolean;
 }
 
 /**

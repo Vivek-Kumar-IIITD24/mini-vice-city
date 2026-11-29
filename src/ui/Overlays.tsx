@@ -10,6 +10,7 @@ export function ControlsModal({ onClose }: { onClose: () => void }) {
         ['Space', 'Jump'],
         ['Mouse Drag / Right-Click', 'Orbit 3rd-person camera'],
         ['F', 'Enter nearby vehicle'],
+        ['E', 'Assist / Investigate roadside incident'],
       ],
     },
     {
@@ -19,6 +20,7 @@ export function ControlsModal({ onClose }: { onClose: () => void }) {
         ['A / D', 'Steer left / right'],
         ['Space', 'Handbrake / Drift'],
         ['C', 'Switch Chase / Close / Hood camera'],
+        ['E', 'Clear blocked lane (when stopped)'],
         ['F', 'Exit vehicle'],
         ['M / Esc', 'Mute audio / Pause & Garage'],
       ],
