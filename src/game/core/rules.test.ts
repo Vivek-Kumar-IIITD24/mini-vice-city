@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   clamp,
   clampToPlayableIsland,
+  createSeededRng,
   formatTimeHours,
   getDistrictAt,
   getTimePhaseName,
@@ -366,7 +367,27 @@ import {
   submitStreetActivityResult,
 } from '../activities/streetActivityData';
 import { StreetActivitySystem } from '../activities/streetActivitySystem';
-import { DistrictId, GraphicsQuality, TimePreset, VehicleKind, WeatherType } from '../types';
+import {
+  DynamicEventCategory,
+  DynamicEventDefinition,
+  DynamicEventManager,
+  DynamicEventState,
+  DynamicEventWorldSnapshot,
+  MAX_PERSISTED_EVENT_RECORDS,
+  canTransitionEventState,
+  createDefaultDynamicEventsSaveData,
+  isEventPositionValid,
+  isGameplayStateEligibleForEvents,
+  sanitizeDynamicEventsSaveData,
+} from '../events';
+import {
+  DistrictId,
+  GameState,
+  GraphicsQuality,
+  TimePreset,
+  VehicleKind,
+  WeatherType,
+} from '../types';
 
 function createMockTextures(): ProceduralTextureSet {
   const dummyTex = () => new THREE.Texture() as unknown as THREE.CanvasTexture;
@@ -7782,6 +7803,583 @@ test('Phase 2G-2: Incremental medal rewards, personal best isolation, save persi
   assert.equal(sanitized.downtown_drift_zone.bestMedal, 'gold');
   assert.equal(sanitized.neon_mile_speed_trap.bestScore, 260);
 });
+
+function createTestDynamicWorld(
+  overrides?: Partial<DynamicEventWorldSnapshot>,
+): DynamicEventWorldSnapshot {
+  return {
+    dt: 0.05,
+    gameState: GameState.Playing,
+    playerX: 96,
+    playerZ: 40,
+    playerHeading: 0,
+    playerHealth: 100,
+    inVehicle: true,
+    vehicleSpecId: 'veloce_gt',
+    vehicleSpeedMs: 12,
+    vehicleCondition: 100,
+    district: DistrictId.OceanDrive,
+    wantedStars: 0,
+    timeHours: 17.5,
+    weather: WeatherType.Clear,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+    ...overrides,
+  };
+}
+
+function createTestEventDef(
+  overrides: Partial<DynamicEventDefinition> & Pick<DynamicEventDefinition, 'id'>,
+): DynamicEventDefinition {
+  return {
+    category: DynamicEventCategory.RoadIncident,
+    name: `Test Event ${overrides.id}`,
+    description: 'Framework lifecycle test definition',
+    district: DistrictId.OceanDrive,
+    position: { x: 96, z: -16 },
+    activationRadius: 10,
+    abandonRadius: 65,
+    availableDurationSec: 30,
+    activeDurationSec: 45,
+    cooldownSec: 20,
+    reward: { money: 250 },
+    repeatable: true,
+    requiresVehicle: false,
+    canAbandon: true,
+    ...overrides,
+  };
+}
+
+test('Phase 2G-3A: Dynamic event lifecycle transitions, double-completion/reward prevention, cleanup, and cooldowns', () => {
+  let rewardsIssuedCount = 0;
+  let totalMoneyGranted = 0;
+  const cleanupStates: DynamicEventState[] = [];
+
+  const mgr = new DynamicEventManager({
+    rng: createSeededRng(101),
+    spawnConfig: { spawnIntervalSec: 999 }, // drive transitions explicitly first
+    nowProvider: () => 1700000000000,
+    hostBridge: {
+      grantReward: (amount) => {
+        rewardsIssuedCount += 1;
+        totalMoneyGranted += amount;
+        return true;
+      },
+      pushNotification: () => {},
+      playAudio: () => {},
+    },
+  });
+
+  mgr.registerCategoryHandler(DynamicEventCategory.RoadIncident, {
+    onCleanup: (_inst, terminalState) => {
+      cleanupStates.push(terminalState);
+    },
+  });
+
+  const repeatableDef = createTestEventDef({
+    id: 'test_repeatable_incident',
+    cooldownSec: 1.5,
+    repeatable: true,
+    reward: { money: 250 },
+  });
+  const oneShotDef = createTestEventDef({
+    id: 'test_oneshot_civ',
+    category: DynamicEventCategory.CivilianAssistance,
+    position: { x: 96, z: -64 },
+    cooldownSec: 0,
+    repeatable: false,
+    reward: { money: 400 },
+  });
+
+  assert.equal(mgr.registerEvent(repeatableDef), true);
+  assert.equal(mgr.registerEvent(repeatableDef), false, 'Duplicate event ID registration must be rejected');
+  assert.equal(mgr.registerEvent(oneShotDef), true);
+
+  // Initial state is Inactive
+  assert.equal(mgr.getEventInstance(repeatableDef.id)?.state, DynamicEventState.Inactive);
+
+  // Invalid transition matrix checks
+  assert.equal(canTransitionEventState(DynamicEventState.Inactive, DynamicEventState.Active), false);
+  assert.equal(canTransitionEventState(DynamicEventState.Inactive, DynamicEventState.Completed), false);
+  assert.equal(canTransitionEventState(DynamicEventState.Cooldown, DynamicEventState.Active), false);
+  assert.equal(canTransitionEventState(DynamicEventState.Completed, DynamicEventState.Completed), false);
+  assert.equal(canTransitionEventState(DynamicEventState.Failed, DynamicEventState.Completed), false);
+
+  // Reject invalid direct activation or completion from Inactive
+  assert.equal(mgr.activateEvent(repeatableDef.id), false);
+  assert.equal(mgr.completeEvent(repeatableDef.id), false);
+  assert.equal(rewardsIssuedCount, 0);
+
+  // Valid lifecycle: Inactive -> Available -> Active -> Completed -> Cooldown -> Inactive
+  assert.equal(mgr.makeEventAvailable(repeatableDef.id), true);
+  assert.equal(mgr.getEventInstance(repeatableDef.id)?.state, DynamicEventState.Available);
+
+  assert.equal(mgr.activateEvent(repeatableDef.id), true);
+  assert.equal(mgr.getEventInstance(repeatableDef.id)?.state, DynamicEventState.Active);
+
+  assert.equal(mgr.completeEvent(repeatableDef.id, 50), true);
+  assert.equal(rewardsIssuedCount, 1);
+  assert.equal(totalMoneyGranted, 300);
+  assert.equal(mgr.getEventInstance(repeatableDef.id)?.state, DynamicEventState.Cooldown);
+  assert.equal(mgr.getEventInstance(repeatableDef.id)?.completionCount, 1);
+  assert.equal(cleanupStates[cleanupStates.length - 1], DynamicEventState.Completed);
+
+  // Completed event cannot complete a second time or issue reward twice
+  assert.equal(mgr.completeEvent(repeatableDef.id), false);
+  assert.equal(mgr.activateEvent(repeatableDef.id), false);
+  assert.equal(mgr.makeEventAvailable(repeatableDef.id), false);
+  assert.equal(rewardsIssuedCount, 1);
+  assert.equal(totalMoneyGranted, 300);
+
+  // Tick cooldown down cleanly via frame dt (1.5s = 30 steps @ 0.05s)
+  const world = createTestDynamicWorld();
+  for (let i = 0; i < 31; i++) {
+    mgr.update(world);
+  }
+  assert.equal(
+    mgr.getEventInstance(repeatableDef.id)?.state,
+    DynamicEventState.Inactive,
+    'Repeatable event must exit Cooldown back to Inactive once cooldown elapses',
+  );
+
+  // Repeatable event can become Available again after cooldown, and fail cleanly into Cooldown
+  assert.equal(mgr.makeEventAvailable(repeatableDef.id), true);
+  assert.equal(mgr.activateEvent(repeatableDef.id), true);
+  assert.equal(mgr.failEvent(repeatableDef.id, 'abandoned'), true);
+  assert.equal(mgr.getEventInstance(repeatableDef.id)?.state, DynamicEventState.Cooldown);
+  assert.equal(mgr.getEventInstance(repeatableDef.id)?.failureCount, 1);
+  assert.equal(rewardsIssuedCount, 1, 'Failed event must never issue a reward');
+  assert.equal(cleanupStates[cleanupStates.length - 1], DynamicEventState.Failed);
+
+  // Expiration cleanup: Available -> Expired -> Inactive
+  for (let i = 0; i < 31; i++) mgr.update(world);
+  assert.equal(mgr.makeEventAvailable(repeatableDef.id), true);
+  assert.equal(mgr.expireEvent(repeatableDef.id), true);
+  assert.equal(mgr.getEventInstance(repeatableDef.id)?.state, DynamicEventState.Inactive);
+  assert.equal(cleanupStates[cleanupStates.length - 1], DynamicEventState.Expired);
+
+  // Non-repeatable event completes once, issues reward once, and cannot become available again
+  assert.equal(mgr.makeEventAvailable(oneShotDef.id), true);
+  assert.equal(mgr.activateEvent(oneShotDef.id), true);
+  assert.equal(mgr.completeEvent(oneShotDef.id), true);
+  assert.equal(rewardsIssuedCount, 2);
+  assert.equal(totalMoneyGranted, 700);
+  assert.equal(mgr.getEventInstance(oneShotDef.id)?.state, DynamicEventState.Inactive);
+  assert.equal(
+    mgr.makeEventAvailable(oneShotDef.id),
+    false,
+    'Non-repeatable completed event must not become available again',
+  );
+
+  mgr.dispose();
+});
+
+test('Phase 2G-3A: Spawn director district selection, distance/separation caps, gameplay gating, collision validation, and deterministic RNG', () => {
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, createMockTextures());
+
+  // Position validator wired identically to GameEngine
+  const positionValidator = (
+    x: number,
+    z: number,
+    clearanceRadius: number,
+    requiresVehicle: boolean,
+  ): boolean => {
+    const mask = requiresVehicle ? COLLISION_MASK.DRIVABLE_VEHICLE : COLLISION_MASK.PLAYER;
+    return !world.collision.resolveCircle(x, z, clearanceRadius, mask).hit;
+  };
+
+  // Invalid coordinate checks: NaN, wrong district, ocean/outside island, building interior
+  assert.equal(
+    isEventPositionValid(
+      createTestEventDef({ id: 'bad_nan', position: { x: Number.NaN, z: 0 } }),
+      1.5,
+      positionValidator,
+    ),
+    false,
+  );
+  assert.equal(
+    isEventPositionValid(
+      createTestEventDef({
+        id: 'wrong_district',
+        district: DistrictId.Harbour,
+        position: { x: 96, z: 0 }, // actually OceanDrive
+      }),
+      1.5,
+      positionValidator,
+    ),
+    false,
+  );
+  assert.equal(
+    isEventPositionValid(
+      createTestEventDef({
+        id: 'in_ocean',
+        district: DistrictId.OceanDrive,
+        position: { x: 190, z: 0 },
+      }),
+      1.5,
+      positionValidator,
+    ),
+    false,
+  );
+  assert.equal(
+    isEventPositionValid(
+      createTestEventDef({
+        id: 'inside_building',
+        district: DistrictId.Downtown,
+        position: { x: 0, z: -64 }, // Vice Tower footprint
+      }),
+      1.5,
+      positionValidator,
+    ),
+    false,
+  );
+
+  // Gameplay-state gating
+  assert.equal(isGameplayStateEligibleForEvents(createTestDynamicWorld({ gameState: GameState.Title })), false);
+  assert.equal(isGameplayStateEligibleForEvents(createTestDynamicWorld({ gameState: GameState.Paused })), false);
+  assert.equal(isGameplayStateEligibleForEvents(createTestDynamicWorld({ gameState: GameState.GameOver })), false);
+  assert.equal(isGameplayStateEligibleForEvents(createTestDynamicWorld({ playerHealth: 0 })), false);
+  assert.equal(isGameplayStateEligibleForEvents(createTestDynamicWorld({ playerX: Number.POSITIVE_INFINITY })), false);
+  assert.equal(isGameplayStateEligibleForEvents(createTestDynamicWorld({ gameState: GameState.Playing })), true);
+
+  // Candidate events across valid road positions in real districts
+  const candidates: DynamicEventDefinition[] = [
+    createTestEventDef({
+      id: 'ev_ocean_too_close',
+      district: DistrictId.OceanDrive,
+      position: { x: 96, z: 32 }, // 8m from player at (96, 40) -> below minDistance 28m
+    }),
+    createTestEventDef({
+      id: 'ev_ocean_north',
+      category: DynamicEventCategory.StreetRace,
+      district: DistrictId.OceanDrive,
+      position: { x: 96, z: -8 }, // 48m from player at (96, 40) -> eligible, matching district!
+    }),
+    createTestEventDef({
+      id: 'ev_ocean_near_dup',
+      category: DynamicEventCategory.CivilianAssistance,
+      district: DistrictId.OceanDrive,
+      position: { x: 96, z: -12 }, // only 4m from ev_ocean_north -> blocked by minEventSeparation (32m)
+    }),
+    createTestEventDef({
+      id: 'ev_downtown_mid',
+      category: DynamicEventCategory.PoliceEncounter,
+      district: DistrictId.Downtown,
+      position: { x: 32, z: -12 }, // ~82m from player -> eligible cross-district
+    }),
+    createTestEventDef({
+      id: 'ev_harbour_too_far',
+      district: DistrictId.Harbour,
+      position: { x: -96, z: 96 }, // ~200m from player -> beyond maxDistance 145m
+    }),
+  ];
+
+  // Deterministic selection with identical seeds produces identical spawn order
+  const runDeterministicTrial = (seed: number): string[] => {
+    const m = new DynamicEventManager({
+      rng: createSeededRng(seed),
+      positionValidator,
+      spawnConfig: {
+        spawnIntervalSec: 0.2,
+        defaultMinDistance: 28,
+        defaultMaxDistance: 145,
+        minEventSeparation: 32,
+        maxAvailableEvents: 2,
+        maxActiveEvents: 1,
+        districtMatchBonusWeight: 3.0,
+      },
+    });
+    m.registerEvents(candidates);
+
+    const w = createTestDynamicWorld({ playerX: 96, playerZ: 40, district: DistrictId.OceanDrive });
+    // Before interval elapses (0.15s < 0.20s), nothing should spawn
+    for (let i = 0; i < 3; i++) m.update(w);
+    assert.equal(m.getCountByState(DynamicEventState.Available), 0);
+
+    // Advance enough steps for two spawn intervals
+    for (let i = 0; i < 20; i++) m.update(w);
+
+    const spawnedIds = m
+      .getAllInstances()
+      .filter((inst) => inst.state === DynamicEventState.Available)
+      .map((inst) => inst.id);
+
+    // Must never exceed maxAvailableEvents (2), never pick too-close or too-far, and never pick near-duplicate pair together
+    assert.ok(spawnedIds.length <= 2);
+    assert.ok(!spawnedIds.includes('ev_ocean_too_close'), 'Too-close event must be rejected');
+    assert.ok(!spawnedIds.includes('ev_harbour_too_far'), 'Too-far event must be rejected');
+    assert.ok(
+      !(spawnedIds.includes('ev_ocean_north') && spawnedIds.includes('ev_ocean_near_dup')),
+      'Near-duplicate positions must not spawn simultaneously',
+    );
+    m.dispose();
+    return spawnedIds;
+  };
+
+  const trialA = runDeterministicTrial(424242);
+  const trialB = runDeterministicTrial(424242);
+  assert.deepEqual(trialA, trialB, 'Identical RNG seed must yield deterministic event spawns');
+  assert.equal(trialA.length, 2, 'Expected 2 separated eligible events to become available');
+
+  // District-aware selection bias: over many deterministic draws, Ocean Drive candidates are chosen more often than Downtown
+  let oceanPicks = 0;
+  let downtownPicks = 0;
+  for (let seed = 1; seed <= 40; seed++) {
+    const m = new DynamicEventManager({
+      rng: createSeededRng(seed * 7919),
+      positionValidator,
+      spawnConfig: { spawnIntervalSec: 0.1, maxAvailableEvents: 1, districtMatchBonusWeight: 4.0 },
+    });
+    m.registerEvent(candidates[1]); // OceanDrive
+    m.registerEvent(candidates[3]); // Downtown
+    const biasWorld = createTestDynamicWorld({ playerX: 96, playerZ: 40, district: DistrictId.OceanDrive });
+    m.update(biasWorld);
+    m.update(biasWorld);
+    if (m.getEventInstance('ev_ocean_north')?.state === DynamicEventState.Available) oceanPicks += 1;
+    if (m.getEventInstance('ev_downtown_mid')?.state === DynamicEventState.Available) downtownPicks += 1;
+    m.dispose();
+  }
+  assert.equal(oceanPicks + downtownPicks, 40, 'Every deterministic trial should spawn exactly one event');
+  assert.ok(
+    oceanPicks > downtownPicks,
+    `District-matching event (${oceanPicks}) should be selected more frequently than cross-district (${downtownPicks})`,
+  );
+
+  world.dispose();
+});
+
+test('Phase 2G-3A: Dynamic event persistence, legacy save migration, corruption sanitization, and progression preservation', () => {
+  // 1. Fresh save initializes clean empty dynamicEvents record
+  const fresh = createDefaultSaveData();
+  assert.deepEqual(fresh.dynamicEvents, createDefaultDynamicEventsSaveData());
+  assert.equal(fresh.dynamicEvents.totalCompleted, 0);
+  assert.deepEqual(fresh.dynamicEvents.records, {});
+
+  // 2. Legacy save without dynamicEvents migrates safely without resetting prior progression
+  const legacyRaw = {
+    version: 1,
+    money: 3150,
+    completedMissionIds: ['the_first_ride', 'neon_sprint'],
+    unlockedVehicleIds: ['veloce_gt', 'solstice_royale'],
+    activeMissionId: null,
+    activeCheckpointIndex: 0,
+    discoveredDistricts: [DistrictId.OceanDrive, DistrictId.Downtown],
+    vehicleConditions: { veloce_gt: 82, solstice_royale: 95 },
+    vehicleUpgrades: { veloce_gt: { engine: 2, handling: 1, brakes: 1 } },
+    collectedCollectibleIds: ['ocean_drive_token_01', 'downtown_vice_token_01'],
+    streetActivityRecords: {
+      ocean_drive_speed_trap: { bestScore: 102, bestMedal: 'gold', attempts: 2 },
+    },
+  };
+  const migrated = sanitizeSaveData(legacyRaw);
+  assert.ok(migrated !== null);
+  assert.equal(migrated.money, 3150);
+  assert.deepEqual(migrated.completedMissionIds, ['the_first_ride', 'neon_sprint']);
+  assert.equal(migrated.vehicleConditions.veloce_gt, 82);
+  assert.equal(migrated.vehicleUpgrades.veloce_gt.engine, 2);
+  assert.deepEqual(migrated.collectedCollectibleIds, ['ocean_drive_token_01', 'downtown_vice_token_01']);
+  assert.equal(migrated.streetActivityRecords.ocean_drive_speed_trap.bestMedal, 'gold');
+  assert.deepEqual(migrated.dynamicEvents, { records: {}, totalCompleted: 0 });
+
+  // 3. Event history & remaining cooldown persist across save/reload and hydrate even when registered after load
+  const mgr1 = new DynamicEventManager({
+    rng: createSeededRng(7),
+    nowProvider: () => 1711111111111,
+  });
+  const evA = createTestEventDef({ id: 'race_ocean_01', cooldownSec: 45, repeatable: true });
+  mgr1.registerEvent(evA);
+  assert.equal(mgr1.makeEventAvailable(evA.id), true);
+  assert.equal(mgr1.activateEvent(evA.id), true);
+  assert.equal(mgr1.completeEvent(evA.id), true);
+
+  const mem = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+  };
+  const save = createDefaultSaveData();
+  save.money = 1900;
+  save.dynamicEvents = mgr1.exportPersistence();
+  assert.equal(persistSaveData(save, mockStorage), true);
+
+  const reloaded = loadSaveData(mockStorage);
+  assert.ok(reloaded !== null);
+  assert.equal(reloaded.money, 1900);
+  assert.equal(reloaded.dynamicEvents.totalCompleted, 1);
+  assert.equal(reloaded.dynamicEvents.records.race_ocean_01.completions, 1);
+  assert.equal(reloaded.dynamicEvents.records.race_ocean_01.cooldownRemainingSec, 45);
+  assert.equal(reloaded.dynamicEvents.records.race_ocean_01.lastOutcome, 'completed');
+
+  const mgr2 = new DynamicEventManager({ rng: createSeededRng(7) });
+  // Load persistence BEFORE registering event definition -> registration must hydrate saved cooldown & count
+  mgr2.loadPersistence(reloaded.dynamicEvents);
+  mgr2.registerEvent(evA);
+  assert.equal(mgr2.getEventInstance(evA.id)?.state, DynamicEventState.Cooldown);
+  assert.equal(mgr2.getEventInstance(evA.id)?.completionCount, 1);
+  assert.equal(mgr2.getEventInstance(evA.id)?.cooldownRemainingSec, 45);
+
+  // 4. Corrupted/malformed event data sanitizes cleanly and enforces bounded record cap
+  const noisyRecords: Record<string, unknown> = {
+    '': { completions: 9, failures: 0, cooldownRemainingSec: 10, lastOutcome: 'completed' },
+    'bad key with spaces!': { completions: 2, failures: 0, cooldownRemainingSec: 5 },
+    corrupt_event: {
+      completions: Number.NaN,
+      failures: -5,
+      cooldownRemainingSec: 999999,
+      lastOutcome: 'bogus_outcome',
+      lastCompletedAt: -10,
+    },
+  };
+  for (let i = 0; i < MAX_PERSISTED_EVENT_RECORDS + 15; i++) {
+    noisyRecords[`ev_bound_${i}`] = {
+      completions: 1,
+      failures: 0,
+      cooldownRemainingSec: 0,
+      lastOutcome: 'completed',
+      lastCompletedAt: 1700000000000 + i,
+    };
+  }
+  const cleaned = sanitizeDynamicEventsSaveData({
+    records: noisyRecords,
+    totalCompleted: Number.NaN,
+  });
+  assert.ok(Object.keys(cleaned.records).length <= MAX_PERSISTED_EVENT_RECORDS);
+  assert.equal('' in cleaned.records, false);
+  assert.equal('bad key with spaces!' in cleaned.records, false);
+  assert.equal(cleaned.records.corrupt_event.completions, 0);
+  assert.equal(cleaned.records.corrupt_event.failures, 0);
+  assert.equal(cleaned.records.corrupt_event.cooldownRemainingSec, 3600);
+  assert.equal(cleaned.records.corrupt_event.lastOutcome, null);
+
+  mgr1.dispose();
+  mgr2.dispose();
+});
+
+test('Phase 2G-3A: Pause freeze, game-loop proximity activation, handler hooks, projections, and clean disposal', () => {
+  const notifications: string[] = [];
+  const audioCues: string[] = [];
+  let activeTicks = 0;
+  let grantedCash = 0;
+
+  const mgr = new DynamicEventManager({
+    rng: createSeededRng(99),
+    spawnConfig: { spawnIntervalSec: 0.1, defaultMinDistance: 20, defaultMaxDistance: 120 },
+    hostBridge: {
+      grantReward: (amount) => {
+        grantedCash += amount;
+        return true;
+      },
+      pushNotification: (title) => {
+        notifications.push(title);
+      },
+      playAudio: (cue) => {
+        audioCues.push(cue);
+      },
+    },
+  });
+
+  const raceDef = createTestEventDef({
+    id: 'test_street_race_hook',
+    category: DynamicEventCategory.StreetRace,
+    district: DistrictId.OceanDrive,
+    position: { x: 96, z: 0 },
+    activationRadius: 12,
+    availableDurationSec: 20,
+    activeDurationSec: 30,
+    cooldownSec: 10,
+    requiresVehicle: true,
+    reward: { money: 500 },
+  });
+
+  mgr.registerCategoryHandler(DynamicEventCategory.StreetRace, {
+    onMakeAvailable: (_inst, ctx) => {
+      ctx.playAudio('event_available');
+    },
+    onActivate: (_inst, _world, ctx) => {
+      ctx.playAudio('event_start');
+      ctx.notify('STREET RACE', 'Reach the finish line', 'cyan');
+      ctx.setProgress(0.25, 'Drive to North Ocean Dr');
+    },
+    onUpdateActive: (_inst, _world, ctx) => {
+      activeTicks += 1;
+      if (activeTicks >= 3) {
+        ctx.playAudio('event_complete');
+        ctx.complete();
+      }
+    },
+  });
+  mgr.registerEvent(raceDef);
+
+  // 1. Paused game state completely halts spawn timer & event progression
+  const pausedWorld = createTestDynamicWorld({
+    gameState: GameState.Paused,
+    playerX: 96,
+    playerZ: 40,
+  });
+  for (let i = 0; i < 20; i++) mgr.update(pausedWorld);
+  assert.equal(mgr.getEventInstance(raceDef.id)?.state, DynamicEventState.Inactive);
+  assert.equal(mgr.getSpawnDirector().getSpawnTimerSec(), 0);
+
+  // 2. Playing state spawns event once interval elapses and exposes clean minimap marker
+  const playingApproach = createTestDynamicWorld({
+    gameState: GameState.Playing,
+    playerX: 96,
+    playerZ: 40,
+  });
+  mgr.update(playingApproach);
+  mgr.update(playingApproach);
+  assert.equal(mgr.getEventInstance(raceDef.id)?.state, DynamicEventState.Available);
+  assert.equal(mgr.getMinimapMarkers().length, 1);
+  assert.equal(mgr.getMinimapMarkers()[0].eventId, raceDef.id);
+  assert.equal(mgr.getActiveHudSummary(), null);
+  assert.ok(audioCues.includes('event_available'));
+
+  // 3. Walking into activationRadius of a requiresVehicle event must NOT activate it
+  mgr.update(createTestDynamicWorld({ playerX: 96, playerZ: 4, inVehicle: false }));
+  assert.equal(mgr.getEventInstance(raceDef.id)?.state, DynamicEventState.Available);
+
+  // 4. Driving into activationRadius activates event & populates ActiveHudSummary
+  const drivingInside = createTestDynamicWorld({ playerX: 96, playerZ: 4, inVehicle: true });
+  mgr.update(drivingInside);
+  assert.equal(mgr.getEventInstance(raceDef.id)?.state, DynamicEventState.Active);
+  const hud = mgr.getActiveHudSummary();
+  assert.ok(hud !== null);
+  assert.equal(hud.eventId, raceDef.id);
+  assert.equal(hud.progress, 0.25);
+  assert.equal(hud.objectiveText, 'Drive to North Ocean Dr');
+  assert.ok(notifications.includes('STREET RACE'));
+  assert.ok(audioCues.includes('event_start'));
+
+  // 5. Pausing while active freezes active ticks and timer
+  const elapsedBeforePause = mgr.getEventInstance(raceDef.id)!.stateElapsedSec;
+  const ticksBeforePause = activeTicks;
+  for (let i = 0; i < 10; i++) {
+    mgr.update(createTestDynamicWorld({ gameState: GameState.Paused, playerX: 96, playerZ: 4 }));
+  }
+  assert.equal(activeTicks, ticksBeforePause);
+  assert.equal(mgr.getEventInstance(raceDef.id)!.stateElapsedSec, elapsedBeforePause);
+
+  // 6. Resuming completes event via handler after 3 ticks, grants reward once, and clears markers/HUD
+  for (let i = 0; i < 3; i++) mgr.update(drivingInside);
+  assert.equal(mgr.getEventInstance(raceDef.id)?.state, DynamicEventState.Cooldown);
+  assert.equal(grantedCash, 500);
+  assert.equal(mgr.getActiveHudSummary(), null);
+  assert.equal(mgr.getMinimapMarkers().length, 0);
+  assert.ok(audioCues.includes('event_complete'));
+
+  // 7. Disposal clears all state/handlers and ignores subsequent updates or registrations
+  mgr.dispose();
+  assert.equal(mgr.isDisposed(), true);
+  assert.equal(mgr.getRegisteredEventCount(), 0);
+  assert.equal(mgr.registerEvent(raceDef), false);
+  const ticksAtDispose = activeTicks;
+  mgr.update(drivingInside);
+  assert.equal(activeTicks, ticksAtDispose);
+});
+
 
 
 

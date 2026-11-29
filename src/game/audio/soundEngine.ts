@@ -572,6 +572,42 @@ export class SoundEngine {
     });
   }
 
+  public playDynamicEventCue(
+    cue: 'event_available' | 'event_start' | 'event_progress' | 'event_complete' | 'event_fail',
+  ): void {
+    if (!this.ctx || !this.sfxGain || this.suspended) return;
+    if (cue === 'event_complete') {
+      this.playActivityResult('gold', true, 1);
+      return;
+    }
+    if (cue === 'event_fail') {
+      this.playActivityResult('none', false, 0);
+      return;
+    }
+    if (cue === 'event_start') {
+      this.playDriftZoneStart();
+      return;
+    }
+
+    const now = this.ctx.currentTime;
+    const notes = cue === 'event_available' ? [587.33, 880.0] : [659.25, 783.99];
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      const t = now + idx * 0.05;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.075, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + 0.2);
+    });
+  }
+
   public dispose(): void {
     if (this.ctx) {
       this.ctx.close().catch(() => {});

@@ -18,6 +18,7 @@ import {
 } from '../types';
 import {
   DISTRICT_NAMES,
+  createSeededRng,
   dist2D,
   formatTimeHours,
   getDistrictAt,
@@ -98,6 +99,10 @@ import {
   submitStreetActivityResult,
 } from '../activities/streetActivityData';
 import { StreetActivitySystem } from '../activities/streetActivitySystem';
+import {
+  DynamicEventManager,
+  DynamicEventWorldSnapshot,
+} from '../events';
 import { CinematicPostPipeline } from '../rendering/postProcessing';
 import { DynamicEnvironmentSystem } from '../rendering/environmentReflections';
 
@@ -189,6 +194,8 @@ export class GameEngine {
   private readonly markers: WorldEffectsAndMarkers;
   private readonly collectibles: CollectibleSystem;
   private readonly streetActivities: StreetActivitySystem;
+  private readonly dynamicEvents: DynamicEventManager;
+  private readonly dynamicEventSnapshot: DynamicEventWorldSnapshot;
   private readonly input: InputManager;
 
   private vehicles: DrivableVehicleEntity[] = [];
@@ -363,6 +370,56 @@ export class GameEngine {
     this.streetActivities = new StreetActivitySystem();
     this.scene.add(this.streetActivities.root);
 
+    this.dynamicEventSnapshot = {
+      dt: 0,
+      gameState: GameState.Title,
+      playerX: 0,
+      playerZ: 0,
+      playerHeading: 0,
+      playerHealth: 100,
+      inVehicle: false,
+      vehicleSpecId: null,
+      vehicleSpeedMs: 0,
+      vehicleCondition: MAX_VEHICLE_CONDITION,
+      district: DistrictId.OceanDrive,
+      wantedStars: 0,
+      timeHours: this.timeWeather.timeHours,
+      weather: this.timeWeather.weather,
+      hasActiveMission: false,
+      hasActiveStreetActivity: false,
+    };
+
+    this.dynamicEvents = new DynamicEventManager({
+      rng: createSeededRng((Date.now() ^ 0x5f3759df) >>> 0),
+      positionValidator: (x, z, clearanceRadius, requiresVehicle) => {
+        const mask = requiresVehicle
+          ? COLLISION_MASK.DRIVABLE_VEHICLE
+          : COLLISION_MASK.PLAYER;
+        const col = this.world.collision.resolveCircle(x, z, clearanceRadius, mask);
+        return !col.hit;
+      },
+      hostBridge: {
+        grantReward: (amount) => {
+          const safeAmount = Number.isFinite(amount) && amount > 0 ? Math.round(amount) : 0;
+          if (safeAmount <= 0) return false;
+          this.saveData.money = Math.max(0, this.saveData.money + safeAmount);
+          this.emitHudSnapshot();
+          return true;
+        },
+        pushNotification: (title, subtitle, accent) => {
+          this.pushNotification(title, subtitle, accent);
+        },
+        playAudio: (cue) => {
+          this.sound.playDynamicEventCue(cue);
+        },
+        onPersistenceChanged: (data) => {
+          this.saveData.dynamicEvents = data;
+          this.persistNow();
+        },
+      },
+    });
+    this.dynamicEvents.loadPersistence(this.saveData.dynamicEvents);
+
     // Mission state
     this.missionProgress = createMissionProgress(
       this.saveData.activeMissionId,
@@ -430,6 +487,10 @@ export class GameEngine {
 
   public getSaveData(): SaveData {
     return { ...this.saveData };
+  }
+
+  public getDynamicEventManager(): DynamicEventManager {
+    return this.dynamicEvents;
   }
 
   private spawnInitialVehicles(): void {
@@ -552,6 +613,8 @@ export class GameEngine {
     this.markers.clearParticles();
     this.collectibles.syncCollectedIds(this.saveData.collectedCollectibleIds, true);
     this.streetActivities.cancelActiveActivities(true);
+    this.dynamicEvents.resetForNewGame();
+    this.saveData.dynamicEvents = this.dynamicEvents.exportPersistence();
     this.resetWorldPositionsForMission('the_first_ride', true);
     this.persistNow();
     this.setGameState(GameState.Playing);
@@ -563,6 +626,8 @@ export class GameEngine {
     this.sound.playUiClick();
     this.collectibles.syncCollectedIds(this.saveData.collectedCollectibleIds, true);
     this.streetActivities.cancelActiveActivities(true);
+    this.dynamicEvents.cancelActiveEvents(true);
+    this.dynamicEvents.loadPersistence(this.saveData.dynamicEvents);
     const activeId = this.saveData.activeMissionId ?? 'the_first_ride';
     this.resetWorldPositionsForMission(activeId, false);
     this.setGameState(GameState.Playing);
@@ -590,6 +655,7 @@ export class GameEngine {
   public returnToTitle(): void {
     this.sound.playUiClick();
     this.streetActivities.cancelActiveActivities(true);
+    this.dynamicEvents.cancelActiveEvents(true);
     this.persistNow();
     this.police.clearWanted();
     this.gameOverSummary = null;
@@ -602,6 +668,7 @@ export class GameEngine {
     const def = getMissionById(missionId);
     if (!def) return;
     this.streetActivities.cancelActiveActivities(true);
+    this.dynamicEvents.cancelActiveEvents(false);
     this.saveData.activeMissionId = def.id;
     this.saveData.activeCheckpointIndex = 0;
     this.gameOverSummary = null;
@@ -954,6 +1021,7 @@ export class GameEngine {
   private persistNow(): void {
     this.saveData.activeMissionId = this.missionProgress.missionId;
     this.saveData.activeCheckpointIndex = this.missionProgress.checkpointIndex;
+    this.saveData.dynamicEvents = this.dynamicEvents.exportPersistence();
     persistSaveData(this.saveData);
     this.hasExistingSave = true;
   }
@@ -1669,6 +1737,29 @@ export class GameEngine {
       this.emitHudSnapshot();
     }
 
+    // Update Dynamic World Events through the single existing game loop (pauses cleanly when not Playing)
+    const evSnap = this.dynamicEventSnapshot;
+    evSnap.dt = dt;
+    evSnap.gameState = this.gameState;
+    evSnap.playerX = focusX;
+    evSnap.playerZ = focusZ;
+    evSnap.playerHeading = activeVeh ? activeVeh.body.heading : this.player.heading;
+    evSnap.playerHealth = this.player.health;
+    evSnap.inVehicle = activeVeh !== null;
+    evSnap.vehicleSpecId = activeVeh ? activeVeh.spec.id : null;
+    evSnap.vehicleSpeedMs = activeVeh ? Math.hypot(activeVeh.body.vx, activeVeh.body.vz) : 0;
+    evSnap.vehicleCondition = activeVeh
+      ? this.getVehicleCondition(activeVeh.spec.id)
+      : MAX_VEHICLE_CONDITION;
+    evSnap.district = getDistrictAt(focusX, focusZ);
+    evSnap.wantedStars = this.police.wanted.stars;
+    evSnap.timeHours = this.timeWeather.timeHours;
+    evSnap.weather = this.timeWeather.weather;
+    evSnap.hasActiveMission =
+      this.missionProgress.stage !== 'idle' && this.missionProgress.stage !== 'completed';
+    evSnap.hasActiveStreetActivity = this.streetActivities.getActiveDriftZoneId() !== null;
+    this.dynamicEvents.update(evSnap);
+
     // Update Mission Progression & 3D World Markers
     this.updateMissionStep(dt, focusX, focusZ);
     this.markers.update(dt);
@@ -1825,6 +1916,7 @@ export class GameEngine {
 
   private triggerOutcome(outcome: 'busted' | 'wasted'): void {
     this.streetActivities.cancelActiveActivities(true);
+    this.dynamicEvents.cancelActiveEvents(true);
     this.sound.playImpact(0.95);
     const fine = Math.min(this.saveData.money, outcome === 'busted' ? 400 : 300);
     this.saveData.money = Math.max(0, this.saveData.money - fine);
@@ -2035,6 +2127,7 @@ export class GameEngine {
     this.markers.dispose();
     this.collectibles.dispose();
     this.streetActivities.dispose();
+    this.dynamicEvents.dispose();
     for (const v of this.vehicles) v.rig.dispose();
     disposeSharedVehicleResources();
     this.postPipeline.dispose();

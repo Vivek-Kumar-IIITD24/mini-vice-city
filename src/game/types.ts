@@ -151,6 +151,21 @@ export interface ActiveStreetActivityHud {
   isDriftingNow: boolean;
 }
 
+export type DynamicEventOutcome = 'completed' | 'failed' | 'expired';
+
+export interface DynamicEventHistoryRecord {
+  completions: number;
+  failures: number;
+  cooldownRemainingSec: number;
+  lastOutcome: DynamicEventOutcome | null;
+  lastCompletedAt: number | null;
+}
+
+export interface DynamicEventsSaveData {
+  records: Record<string, DynamicEventHistoryRecord>;
+  totalCompleted: number;
+}
+
 export interface SaveData {
   version: number;
   money: number;
@@ -170,6 +185,7 @@ export interface SaveData {
   vehicleUpgrades: Record<string, VehicleUpgradeLevels>;
   collectedCollectibleIds: string[];
   streetActivityRecords: Record<string, StreetActivityRecord>;
+  dynamicEvents: DynamicEventsSaveData;
   savedAt: number;
 }
 
