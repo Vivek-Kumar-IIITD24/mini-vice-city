@@ -154,6 +154,49 @@ export function Minimap({
           ctx.fill();
           ctx.restore();
         }
+      } else if (b.kind === 'activity') {
+        if (bx >= 6 && bx <= w - 6 && by >= 6 && by <= h - 6) {
+          ctx.save();
+          ctx.translate(bx, by);
+          const isSpeedTrap = b.activityType === 'speed_trap';
+          const medalRing =
+            b.medal === 'gold'
+              ? '#fbbf24'
+              : b.medal === 'silver'
+                ? '#e2e8f0'
+                : b.medal === 'bronze'
+                  ? '#d97706'
+                  : '#090b12';
+
+          if (isSpeedTrap) {
+            // Cyan upward speed-gate chevron marker
+            ctx.fillStyle = '#22d3ee';
+            ctx.strokeStyle = medalRing;
+            ctx.lineWidth = b.medal && b.medal !== 'none' ? 2 : 1.5;
+            ctx.beginPath();
+            ctx.moveTo(0, -5.2);
+            ctx.lineTo(4.6, 3.6);
+            ctx.lineTo(0, 1.4);
+            ctx.lineTo(-4.6, 3.6);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          } else {
+            // Magenta slanted drift-zone parallelogram/icon
+            ctx.fillStyle = '#e879f9';
+            ctx.strokeStyle = medalRing;
+            ctx.lineWidth = b.medal && b.medal !== 'none' ? 2 : 1.5;
+            ctx.beginPath();
+            ctx.moveTo(-2.5, -4.4);
+            ctx.lineTo(4.8, -4.4);
+            ctx.lineTo(2.5, 4.4);
+            ctx.lineTo(-4.8, 4.4);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
       }
     }
 

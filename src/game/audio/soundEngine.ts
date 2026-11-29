@@ -480,6 +480,98 @@ export class SoundEngine {
     });
   }
 
+  public playSpeedTrapTrigger(): void {
+    if (!this.ctx || !this.sfxGain || this.suspended) return;
+    const now = this.ctx.currentTime;
+    // Crisp high-tech radar lock chirp
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(740, now);
+    osc.frequency.exponentialRampToValueAtTime(1480, now + 0.085);
+    gain.gain.setValueAtTime(0.001, now);
+    gain.gain.linearRampToValueAtTime(0.11, now + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.13);
+    osc.connect(gain);
+    gain.connect(this.sfxGain);
+    osc.start(now);
+    osc.stop(now + 0.14);
+  }
+
+  public playDriftZoneStart(): void {
+    if (!this.ctx || !this.sfxGain || this.suspended) return;
+    const now = this.ctx.currentTime;
+    // Sleek warm dual-tone activation cue
+    const notes = [440.0, 659.25];
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      const t = now + idx * 0.055;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(0.085, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + 0.22);
+    });
+  }
+
+  public playActivityResult(
+    medal: 'none' | 'bronze' | 'silver' | 'gold',
+    isNewBest: boolean,
+    rewardEarned: number,
+  ): void {
+    if (!this.ctx || !this.sfxGain || this.suspended) return;
+    const now = this.ctx.currentTime;
+
+    if (medal === 'none') {
+      // Subtle muted finish blip (no medal)
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(320, now);
+      osc.frequency.exponentialRampToValueAtTime(240, now + 0.14);
+      gain.gain.setValueAtTime(0.06, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(now);
+      osc.stop(now + 0.17);
+      return;
+    }
+
+    // Tiered ascending synth chimes: Gold feels richest, Bronze is brief & crisp
+    const notes =
+      medal === 'gold'
+        ? [523.25, 659.25, 783.99, 1046.5, ...(rewardEarned > 0 || isNewBest ? [1318.51] : [])]
+        : medal === 'silver'
+          ? [493.88, 622.25, 739.99, ...(rewardEarned > 0 ? [987.77] : [])]
+          : [440.0, 554.37, ...(rewardEarned > 0 ? [659.25] : [])];
+
+    const spacing = medal === 'gold' ? 0.058 : 0.064;
+    const sustain = medal === 'gold' ? 0.42 : medal === 'silver' ? 0.32 : 0.24;
+
+    notes.forEach((freq, idx) => {
+      if (!this.ctx || !this.sfxGain) return;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = idx === notes.length - 1 ? 'sine' : 'triangle';
+      const t = now + idx * spacing;
+      osc.frequency.setValueAtTime(freq, t);
+      gain.gain.setValueAtTime(0.001, t);
+      gain.gain.linearRampToValueAtTime(medal === 'gold' ? 0.125 : 0.1, t + 0.012);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + sustain);
+      osc.connect(gain);
+      gain.connect(this.sfxGain);
+      osc.start(t);
+      osc.stop(t + sustain + 0.03);
+    });
+  }
+
   public dispose(): void {
     if (this.ctx) {
       this.ctx.close().catch(() => {});

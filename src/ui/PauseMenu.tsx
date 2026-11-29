@@ -26,6 +26,14 @@ import {
   DISTRICT_COLLECTION_BONUS,
   getCollectibleProgress,
 } from '../game/collectibles/collectibleData';
+import {
+  ACTIVITY_DISTRICT_LABELS,
+  ACTIVITY_DISTRICT_ORDER,
+  formatActivityMedalLabel,
+  formatActivityScore,
+  getStreetActivitiesByDistrict,
+  getStreetActivityProgressSummary,
+} from '../game/activities/streetActivityData';
 import { SettingsModal } from './SettingsModal';
 
 interface PauseMenuProps {
@@ -69,6 +77,7 @@ export function PauseMenu({
     null,
   );
   const collectibleProgress = getCollectibleProgress(hud.collectedCollectibleIds);
+  const activitySummary = getStreetActivityProgressSummary(hud.streetActivityRecords);
 
   return (
     <div
@@ -210,6 +219,12 @@ export function PauseMenu({
                         {collectibleProgress.collected} / {collectibleProgress.total}
                       </span>
                     </div>
+                    <div className="flex justify-between">
+                      <span className="text-stone-400">Street Activities</span>
+                      <span className="text-cyan-300 font-bold tabular-nums">
+                        {activitySummary.medaledCount} / {activitySummary.total}
+                      </span>
+                    </div>
                   </div>
 
                   {/* Per-District Collectible Exploration Progress */}
@@ -273,6 +288,82 @@ export function PauseMenu({
                 <p className="text-[11px] text-stone-400 mt-4 pt-3 border-t border-stone-800 leading-relaxed">
                   Tip: Collect all 5 Vice Tokens in any district for a <strong className="text-emerald-300">+${DISTRICT_COLLECTION_BONUS}</strong> exploration bonus. Look for teal-gold blips on your minimap.
                 </p>
+              </div>
+
+              {/* Compact 5-District Street Activities Records Breakdown */}
+              <div className="md:col-span-2 border border-stone-800 bg-[#090d16] p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <div>
+                    <h3 className="font-display text-xs font-bold uppercase tracking-[0.18em] text-cyan-300">
+                      Street Activities ({activitySummary.medaledCount} / {activitySummary.total} Medaled)
+                    </h3>
+                  </div>
+                  <div className="flex items-center gap-3 text-[10px] font-display font-bold uppercase tracking-[0.12em] tabular-nums">
+                    <span className="text-orange-300">Bronze: {activitySummary.bronzeCount}</span>
+                    <span className="text-slate-200">Silver: {activitySummary.silverCount}</span>
+                    <span className="text-amber-300">Gold: {activitySummary.goldCount}</span>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+                  {ACTIVITY_DISTRICT_ORDER.map((distId) => {
+                    const distActs = getStreetActivitiesByDistrict(distId);
+                    return (
+                      <div
+                        key={distId}
+                        className="border border-stone-800/90 bg-[#0e1320] p-2.5 space-y-2"
+                      >
+                        <div className="font-display text-[10px] font-bold uppercase tracking-[0.14em] text-stone-200 border-b border-stone-800 pb-1">
+                          {ACTIVITY_DISTRICT_LABELS[distId]}
+                        </div>
+                        {distActs.map((act) => {
+                          const rec = hud.streetActivityRecords[act.id] ?? {
+                            bestScore: 0,
+                            bestMedal: 'none' as const,
+                            attempts: 0,
+                          };
+                          const isSpeed = act.type === 'speed_trap';
+                          const medalTone =
+                            rec.bestMedal === 'gold'
+                              ? 'text-amber-300'
+                              : rec.bestMedal === 'silver'
+                                ? 'text-slate-200'
+                                : rec.bestMedal === 'bronze'
+                                  ? 'text-orange-300'
+                                  : 'text-stone-500';
+                          return (
+                            <div key={act.id} className="text-[10px] leading-snug">
+                              <div className="flex items-center justify-between gap-1">
+                                <span
+                                  className={`font-display font-bold uppercase tracking-[0.1em] ${
+                                    isSpeed ? 'text-cyan-300' : 'text-fuchsia-300'
+                                  }`}
+                                >
+                                  {isSpeed ? 'Speed Trap' : 'Drift Zone'}
+                                </span>
+                                <span className={`font-display font-bold uppercase ${medalTone}`}>
+                                  {rec.bestMedal === 'none'
+                                    ? rec.attempts > 0
+                                      ? 'No Medal'
+                                      : 'Unplayed'
+                                    : formatActivityMedalLabel(rec.bestMedal)}
+                                </span>
+                              </div>
+                              <div className="flex items-center justify-between text-stone-400 tabular-nums mt-0.5">
+                                <span>Best</span>
+                                <span className="text-stone-200 font-semibold">
+                                  {rec.attempts > 0
+                                    ? formatActivityScore(act.type, rec.bestScore)
+                                    : '—'}
+                                </span>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
               </div>
             </div>
           )}

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { CameraViewMode, HudSnapshot, WeatherType } from '../game/types';
 import { describeVehicleCondition } from '../game/vehicles/vehicleCondition';
 import { getCollectibleProgress } from '../game/collectibles/collectibleData';
+import { formatActivityMedalLabel } from '../game/activities/streetActivityData';
 import { Minimap } from './Minimap';
 
 interface GameHudProps {
@@ -304,7 +305,7 @@ export function GameHud({
         </div>
       </div>
 
-      {/* BOTTOM-CENTER: Contextual Interaction Prompt */}
+      {/* BOTTOM-CENTER: Contextual Interaction Prompt (On-Foot Only) */}
       {hud.interactionPrompt && (
         <div
           className="fixed bottom-7 left-1/2 -translate-x-1/2 px-4 py-2 border border-amber-400/75 text-xs font-display font-bold uppercase tracking-[0.15em] text-amber-200"
@@ -313,6 +314,71 @@ export function GameHud({
           {hud.interactionPrompt}
         </div>
       )}
+
+      {/* BOTTOM-CENTER: Compact Live Drift Zone Activity Readout (Only While Active in Vehicle) */}
+      {hud.activeStreetActivity && !hud.interactionPrompt && (() => {
+        const act = hud.activeStreetActivity;
+        const medalLabel = formatActivityMedalLabel(act.currentMedal);
+        const medalColor =
+          act.currentMedal === 'gold'
+            ? 'text-amber-300'
+            : act.currentMedal === 'silver'
+              ? 'text-slate-200'
+              : act.currentMedal === 'bronze'
+                ? 'text-orange-300'
+                : 'text-stone-400';
+
+        return (
+          <div
+            className="fixed bottom-6 left-1/2 -translate-x-1/2 min-w-[248px] px-4 py-2.5 border-t-2"
+            style={{
+              backgroundColor: 'rgba(9, 12, 22, 0.88)',
+              borderColor: act.isDriftingNow ? '#e879f9' : '#22d3ee',
+            }}
+            aria-label={`${act.name} active score ${act.currentScore}`}
+          >
+            <div className="flex items-center justify-between gap-4">
+              <span className="font-display text-[10px] font-bold uppercase tracking-[0.16em] text-fuchsia-300">
+                DRIFT ZONE ACTIVE
+              </span>
+              <span className={`font-display text-[10px] font-bold uppercase tracking-[0.14em] ${medalColor}`}>
+                {act.currentMedal === 'none' ? 'NO MEDAL' : medalLabel}
+              </span>
+            </div>
+            <div className="mt-0.5 text-[11px] font-semibold uppercase tracking-[0.12em] text-stone-200 truncate">
+              {act.name}
+            </div>
+            <div className="mt-1.5 flex items-baseline justify-between gap-4">
+              <div className="flex items-baseline gap-1.5">
+                <span className="font-display text-2xl font-black tabular-nums text-stone-50 leading-none">
+                  {act.currentScore}
+                </span>
+                <span className="text-[10px] font-display font-bold uppercase tracking-[0.14em] text-fuchsia-300">
+                  PTS
+                </span>
+              </div>
+              <div className="text-right text-[10px] uppercase tracking-[0.12em] tabular-nums">
+                {act.nextThreshold !== null && act.nextMedalLabel ? (
+                  <span className="text-cyan-300">
+                    {act.nextMedalLabel}: {act.nextThreshold}
+                  </span>
+                ) : (
+                  <span className="text-amber-300 font-bold">GOLD REACHED</span>
+                )}
+              </div>
+            </div>
+            {act.bestScore > 0 && (
+              <div className="mt-1 pt-1 border-t border-stone-700/70 flex items-center justify-between text-[9px] uppercase tracking-[0.12em] text-stone-400 tabular-nums">
+                <span>PERSONAL BEST</span>
+                <span className="text-stone-200 font-semibold">
+                  {act.bestScore} PTS
+                  {act.bestMedal !== 'none' ? ` · ${formatActivityMedalLabel(act.bestMedal)}` : ''}
+                </span>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* BOTTOM-RIGHT: Vehicle Speedometer & Condition (Only Visible While Driving) */}
       {hud.inVehicle && (() => {

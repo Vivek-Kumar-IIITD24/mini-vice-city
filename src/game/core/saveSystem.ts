@@ -16,6 +16,10 @@ import {
   normalizeAllVehicleUpgrades,
 } from '../vehicles/vehicleUpgrades';
 import { sanitizeCollectedCollectibleIds } from '../collectibles/collectibleData';
+import {
+  createDefaultStreetActivityRecords,
+  sanitizeStreetActivityRecords,
+} from '../activities/streetActivityData';
 
 export const SAVE_STORAGE_KEY = 'mini_vice_city_save_v1';
 export const SAVE_VERSION = 1;
@@ -56,6 +60,7 @@ export function createDefaultSaveData(): SaveData {
     vehicleConditions: { veloce_gt: MAX_VEHICLE_CONDITION },
     vehicleUpgrades: { veloce_gt: createStockUpgrades() },
     collectedCollectibleIds: [],
+    streetActivityRecords: createDefaultStreetActivityRecords(),
     savedAt: Date.now(),
   };
 }
@@ -177,6 +182,7 @@ export function sanitizeSaveData(raw: unknown): SaveData | null {
     unlockedVehicleIds,
   );
   const collectedCollectibleIds = sanitizeCollectedCollectibleIds(obj.collectedCollectibleIds);
+  const streetActivityRecords = sanitizeStreetActivityRecords(obj.streetActivityRecords);
 
   return {
     version: SAVE_VERSION,
@@ -209,6 +215,7 @@ export function sanitizeSaveData(raw: unknown): SaveData | null {
     vehicleConditions,
     vehicleUpgrades,
     collectedCollectibleIds,
+    streetActivityRecords,
     savedAt: typeof obj.savedAt === 'number' ? obj.savedAt : Date.now(),
   };
 }

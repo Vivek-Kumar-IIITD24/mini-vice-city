@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clamp,
   clampToPlayableIsland,
   formatTimeHours,
   getDistrictAt,
@@ -13,7 +14,13 @@ import {
   persistSaveData,
   sanitizeSaveData,
 } from './saveSystem';
-import { generateCityLayout, ROAD_COORDS, TRAFFIC_COLORS, VEHICLE_CATALOG } from '../world/cityData';
+import {
+  generateCityLayout,
+  ROAD_COORDS,
+  ROAD_WIDTH,
+  TRAFFIC_COLORS,
+  VEHICLE_CATALOG,
+} from '../world/cityData';
 import {
   computeGearLabel,
   createInitialVehicleState,
@@ -227,6 +234,7 @@ import {
   sampleShorelineContourX,
 } from '../world/coastalShorelineAssets';
 import {
+  PROTECTED_CROSSWALK_BAND,
   SIDEWALK_SLAB_TOP_Y,
   computeBlockSidewalkBounds,
   createBenchGeometryParts,
@@ -337,6 +345,27 @@ import {
   sanitizeCollectedCollectibleIds,
 } from '../collectibles/collectibleData';
 import { CollectibleSystem } from '../collectibles/collectibleSystem';
+import {
+  ACTIVITY_DISTRICT_ORDER,
+  DRIFT_ZONE_ACTIVITIES,
+  MAX_TOTAL_ACTIVITY_REWARDS,
+  MEDAL_TOTAL_REWARDS,
+  SPEED_TRAP_ACTIVITIES,
+  STREET_ACTIVITIES,
+  TOTAL_DRIFT_ZONES,
+  TOTAL_SPEED_TRAPS,
+  TOTAL_STREET_ACTIVITIES,
+  createDefaultStreetActivityRecords,
+  detectSpeedTrapCrossing,
+  evaluateActivityMedal,
+  evaluateDriftSample,
+  getStreetActivitiesByDistrict,
+  getStreetActivityProgressSummary,
+  isPointInsideDriftZone,
+  sanitizeStreetActivityRecords,
+  submitStreetActivityResult,
+} from '../activities/streetActivityData';
+import { StreetActivitySystem } from '../activities/streetActivitySystem';
 import { DistrictId, GraphicsQuality, TimePreset, VehicleKind, WeatherType } from '../types';
 
 function createMockTextures(): ProceduralTextureSet {
@@ -6975,6 +7004,785 @@ test('Phase 2G-1: Vice Token placements, world clearances, atomic rewards, swept
   system.dispose();
   world.dispose();
 });
+
+test('Phase 2G-2: Street Activities data, placement clearance, intersections, and 3D geometry integrity', () => {
+  // 1-4. Exact counts and 1+1 per district across all 5 districts
+  assert.equal(STREET_ACTIVITIES.length, TOTAL_STREET_ACTIVITIES);
+  assert.equal(STREET_ACTIVITIES.length, 10);
+  assert.equal(SPEED_TRAP_ACTIVITIES.length, TOTAL_SPEED_TRAPS);
+  assert.equal(SPEED_TRAP_ACTIVITIES.length, 5);
+  assert.equal(DRIFT_ZONE_ACTIVITIES.length, TOTAL_DRIFT_ZONES);
+  assert.equal(DRIFT_ZONE_ACTIVITIES.length, 5);
+
+  const ids = new Set<string>();
+  for (const dist of ACTIVITY_DISTRICT_ORDER) {
+    const distActs = getStreetActivitiesByDistrict(dist);
+    assert.equal(distActs.length, 2, `District ${dist} must have exactly 2 street activities`);
+    assert.equal(
+      distActs.filter((a) => a.type === 'speed_trap').length,
+      1,
+      `District ${dist} must have 1 Speed Trap`,
+    );
+    assert.equal(
+      distActs.filter((a) => a.type === 'drift_zone').length,
+      1,
+      `District ${dist} must have 1 Drift Zone`,
+    );
+  }
+
+  // Build actual world to validate district bounds, road alignment, intersections, crosswalks & static collisions
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, createMockTextures());
+
+  for (const act of STREET_ACTIVITIES) {
+    // 5. Unique IDs & deterministic coordinates
+    assert.ok(!ids.has(act.id), `Duplicate street activity ID: ${act.id}`);
+    ids.add(act.id);
+    assert.ok(Number.isFinite(act.x) && Number.isFinite(act.z), `${act.id} coordinates must be finite`);
+    assert.equal(
+      getDistrictAt(act.x, act.z),
+      act.district,
+      `${act.id} at (${act.x}, ${act.z}) must lie inside district ${act.district}`,
+    );
+
+    // 7. Valid strictly increasing medal thresholds & standard rewards
+    assert.ok(act.thresholds.bronze > 0, `${act.id} bronze threshold must be > 0`);
+    assert.ok(
+      act.thresholds.bronze < act.thresholds.silver && act.thresholds.silver < act.thresholds.gold,
+      `${act.id} thresholds must strictly increase`,
+    );
+    assert.equal(act.rewards.bronze, 100);
+    assert.equal(act.rewards.silver, 200);
+    assert.equal(act.rewards.gold, 350);
+
+    // 8. Direction vector is unit length and matches Three.js yaw convention (dirX=-sin(yaw), dirZ=-cos(yaw))
+    const dirLen = Math.hypot(act.dirX, act.dirZ);
+    assert.ok(Math.abs(dirLen - 1) < 1e-6, `${act.id} direction must be unit length`);
+    assert.ok(Math.abs(-Math.sin(act.yaw) - act.dirX) < 1e-5, `${act.id} yaw/dirX mismatch`);
+    assert.ok(Math.abs(-Math.cos(act.yaw) - act.dirZ) < 1e-5, `${act.id} yaw/dirZ mismatch`);
+
+    // 9. Activity driving corridor is clear of static collision obstacles
+    const samples = act.type === 'drift_zone' ? [-18, -9, 0, 9, 18] : [-8, 0, 8];
+    for (const s of samples) {
+      const sx = act.x + act.dirX * s;
+      const sz = act.z + act.dirZ * s;
+      const res = world.collision.resolveCircle(sx, sz, 1.35, COLLISION_MASK.DRIVABLE_VEHICLE);
+      assert.equal(
+        res.hit,
+        false,
+        `${act.id} road point (${sx.toFixed(1)}, ${sz.toFixed(1)}) intersects static collision obstacle`,
+      );
+    }
+
+    // 10. Avoid intersections and protected crosswalk bands (10.15m around intersection centers)
+    for (const inter of layout.intersections) {
+      const dx = Math.abs(act.x - inter.x);
+      const dz = Math.abs(act.z - inter.z);
+      if (act.type === 'speed_trap') {
+        const distToInter = Math.hypot(dx, dz);
+        assert.ok(
+          distToInter > PROTECTED_CROSSWALK_BAND + 2,
+          `Speed Trap ${act.id} is too close to intersection (${inter.x}, ${inter.z}): ${distToInter.toFixed(1)}m`,
+        );
+      } else {
+        // Drift Zone ends must clear intersection crosswalk bands
+        const halfL = act.length * 0.5;
+        const along = (inter.x - act.x) * act.dirX + (inter.z - act.z) * act.dirZ;
+        const rightX = -act.dirZ;
+        const rightZ = act.dirX;
+        const across = Math.abs((inter.x - act.x) * rightX + (inter.z - act.z) * rightZ);
+        if (across < ROAD_WIDTH * 0.5 + 2) {
+          assert.ok(
+            Math.abs(along) >= halfL + PROTECTED_CROSSWALK_BAND - 0.5,
+            `Drift Zone ${act.id} overlaps intersection/crosswalk at (${inter.x}, ${inter.z})`,
+          );
+        }
+      }
+    }
+  }
+
+  // Non-overlapping Drift Zones
+  for (let i = 0; i < DRIFT_ZONE_ACTIVITIES.length; i++) {
+    for (let j = i + 1; j < DRIFT_ZONE_ACTIVITIES.length; j++) {
+      const a = DRIFT_ZONE_ACTIVITIES[i];
+      const b = DRIFT_ZONE_ACTIVITIES[j];
+      assert.equal(
+        isPointInsideDriftZone(a.x, a.z, b),
+        false,
+        `Drift Zones ${a.id} and ${b.id} must not overlap`,
+      );
+    }
+  }
+
+  // 3D StreetActivitySystem decorative visuals: finite vertices, unit normals, zero lights, clean disposal
+  const sys = new StreetActivitySystem();
+  assert.equal(sys.root.children.length, 10, 'StreetActivitySystem must build 10 activity visual groups');
+  let meshCount = 0;
+  let lightCount = 0;
+  sys.root.traverse((obj) => {
+    if ((obj as THREE.Light).isLight) lightCount += 1;
+    if ((obj as THREE.Mesh).isMesh) {
+      meshCount += 1;
+      const mesh = obj as THREE.Mesh;
+      const pos = mesh.geometry.getAttribute('position');
+      const norm = mesh.geometry.getAttribute('normal');
+      assert.ok(pos && pos.count > 0, 'Activity mesh must have non-empty positions');
+      assert.ok(norm && norm.count === pos.count, 'Activity mesh must have matching normals');
+      for (let i = 0; i < pos.count; i++) {
+        assert.ok(
+          Number.isFinite(pos.getX(i)) && Number.isFinite(pos.getY(i)) && Number.isFinite(pos.getZ(i)),
+          'Activity mesh vertex must be finite',
+        );
+        const nLen = Math.hypot(norm.getX(i), norm.getY(i), norm.getZ(i));
+        assert.ok(nLen >= 0.85 && nLen <= 1.15, `Activity mesh normal must be unit-length, got ${nLen}`);
+      }
+    }
+  });
+  assert.ok(meshCount >= 100, 'Expected multi-part gates and drift road markings');
+  assert.equal(lightCount, 0, 'StreetActivitySystem must not add dynamic lights');
+  sys.updateVisuals(1 / 60, 0.85);
+  sys.dispose();
+  world.dispose();
+});
+
+test('Phase 2G-2: Speed Trap swept-segment crossing, direction/width rejection, re-arm, and medals', () => {
+  const oceanGate = SPEED_TRAP_ACTIVITIES.find((a) => a.id === 'ocean_drive_speed_trap')!;
+  assert.ok(oceanGate);
+
+  // 11. Forward gate crossing detected (Ocean Drive gate at x=96, z=0, dir=(0, -1))
+  const fwd = detectSpeedTrapCrossing({
+    activity: oceanGate,
+    prevX: 96,
+    prevZ: 2.0,
+    currX: 96,
+    currZ: -2.0,
+    vx: 0,
+    vz: -24, // 86.4 km/h
+    forwardSpeedMs: 24,
+    dt: 4 / 24,
+  });
+  assert.equal(fwd.crossed, true);
+  assert.ok(Math.abs(fwd.speedKmh - 86.4) < 0.2, `Expected ~86.4 km/h, got ${fwd.speedKmh}`);
+  assert.equal(evaluateActivityMedal(oceanGate, fwd.speedKmh), 'silver');
+
+  // 12. Wrong-direction crossing rejected
+  const wrongDir = detectSpeedTrapCrossing({
+    activity: oceanGate,
+    prevX: 96,
+    prevZ: -2.0,
+    currX: 96,
+    currZ: 2.0,
+    vx: 0,
+    vz: 24,
+    forwardSpeedMs: 24,
+    dt: 4 / 24,
+  });
+  assert.equal(wrongDir.crossed, false);
+
+  // Driving backward in reverse through the gate rejected
+  const reverse = detectSpeedTrapCrossing({
+    activity: oceanGate,
+    prevX: 96,
+    prevZ: 2.0,
+    currX: 96,
+    currZ: -2.0,
+    vx: 0,
+    vz: -18,
+    forwardSpeedMs: -18,
+    dt: 4 / 18,
+  });
+  assert.equal(reverse.crossed, false);
+
+  // 13. High-speed frame-to-frame swept segment crossing (jumps 12m across z=0 in one frame)
+  const highSpeed = detectSpeedTrapCrossing({
+    activity: oceanGate,
+    prevX: 97.5,
+    prevZ: 6.0,
+    currX: 97.5,
+    currZ: -6.0,
+    vx: 0,
+    vz: -30, // 108 km/h
+    forwardSpeedMs: 30,
+    dt: 0.4,
+  });
+  assert.equal(highSpeed.crossed, true);
+  assert.equal(evaluateActivityMedal(oceanGate, highSpeed.speedKmh), 'gold');
+
+  // 14. Movement segment missing finite gate width rejected
+  const missedWidth = detectSpeedTrapCrossing({
+    activity: oceanGate,
+    prevX: 96 + oceanGate.width * 0.5 + 2.0,
+    prevZ: 2.0,
+    currX: 96 + oceanGate.width * 0.5 + 2.0,
+    currZ: -2.0,
+    vx: 0,
+    vz: -25,
+    forwardSpeedMs: 25,
+    dt: 4 / 25,
+  });
+  assert.equal(missedWidth.crossed, false);
+
+  // 18. Unrealistic or non-finite speeds rejected
+  assert.equal(
+    detectSpeedTrapCrossing({
+      activity: oceanGate,
+      prevX: 96,
+      prevZ: 2,
+      currX: 96,
+      currZ: -2,
+      vx: 0,
+      vz: -140, // 504 km/h unrealistic
+      forwardSpeedMs: 140,
+      dt: 0.03,
+    }).crossed,
+    false,
+  );
+  assert.equal(
+    detectSpeedTrapCrossing({
+      activity: oceanGate,
+      prevX: 96,
+      prevZ: 2,
+      currX: 96,
+      currZ: -2,
+      vx: Number.NaN,
+      vz: -25,
+      forwardSpeedMs: 25,
+      dt: 0.05,
+    }).crossed,
+    false,
+  );
+
+  // 16. Single crossing cannot award multiple results; must re-arm after cooldown + exit distance
+  const sys = new StreetActivitySystem();
+  // Walking through does not trigger
+  const onFoot = sys.stepPlayerVehicle({
+    dt: 1 / 60,
+    inVehicle: false,
+    prevX: 96,
+    prevZ: 2,
+    currX: 96,
+    currZ: -2,
+    heading: 0,
+    vx: 0,
+    vz: -22,
+    forwardSpeedMs: 22,
+  });
+  assert.equal(onFoot.completed.length, 0);
+
+  // First valid vehicle crossing triggers once
+  const firstPass = sys.stepPlayerVehicle({
+    dt: 1 / 60,
+    inVehicle: true,
+    prevX: 96,
+    prevZ: 0.3,
+    currX: 96,
+    currZ: -0.3,
+    heading: 0,
+    vx: 0,
+    vz: -22, // 79.2 km/h
+    forwardSpeedMs: 22,
+  });
+  assert.equal(firstPass.completed.length, 1);
+  assert.equal(firstPass.completed[0].activity.id, oceanGate.id);
+
+  // Immediate jitter back across gate does NOT double trigger
+  const immediateRepeat = sys.stepPlayerVehicle({
+    dt: 1 / 60,
+    inVehicle: true,
+    prevX: 96,
+    prevZ: 0.3,
+    currX: 96,
+    currZ: -0.3,
+    heading: 0,
+    vx: 0,
+    vz: -28,
+    forwardSpeedMs: 28,
+  });
+  assert.equal(immediateRepeat.completed.length, 0);
+
+  // After cooldown AND moving >= 10m away to re-approach, gate re-arms cleanly
+  for (let i = 0; i < 45; i++) {
+    sys.stepPlayerVehicle({
+      dt: 0.05,
+      inVehicle: true,
+      prevX: 96,
+      prevZ: 15,
+      currX: 96,
+      currZ: 15,
+      heading: 0,
+      vx: 0,
+      vz: 0,
+      forwardSpeedMs: 0,
+    });
+  }
+  const secondPass = sys.stepPlayerVehicle({
+    dt: 1 / 60,
+    inVehicle: true,
+    prevX: 96,
+    prevZ: 0.4,
+    currX: 96,
+    currZ: -0.4,
+    heading: 0,
+    vx: 0,
+    vz: -28, // 100.8 km/h -> Gold
+    forwardSpeedMs: 28,
+  });
+  assert.equal(secondPass.completed.length, 1);
+  assert.equal(evaluateActivityMedal(oceanGate, secondPass.completed[0].score), 'gold');
+
+  // Engine upgrades genuinely increase Speed Trap crossing speed; vehicle damage reduces it
+  const runStraightToGate = (
+    specId: string,
+    condition: number,
+    engineLevel: number,
+  ): number => {
+    const spec = VEHICLE_CATALOG[specId];
+    let body = createInitialVehicleState(oceanGate.x, oceanGate.z + 82, 0);
+    const localSys = new StreetActivitySystem();
+    let recorded = 0;
+    for (let step = 0; step < 360; step++) {
+      const prevX = body.x;
+      const prevZ = body.z;
+      body = stepVehiclePhysics(
+        body,
+        spec,
+        { throttle: 1, brake: 0, steer: 0, handbrake: false },
+        1 / 60,
+        [],
+        0,
+        { condition, upgrades: { engine: engineLevel, handling: 0, brakes: 0 } },
+      );
+      const out = localSys.stepPlayerVehicle({
+        dt: 1 / 60,
+        inVehicle: true,
+        prevX,
+        prevZ,
+        currX: body.x,
+        currZ: body.z,
+        heading: body.heading,
+        vx: body.vx,
+        vz: body.vz,
+        forwardSpeedMs: body.speed,
+      });
+      if (out.completed.length > 0) {
+        recorded = out.completed[0].score;
+        break;
+      }
+    }
+    localSys.dispose();
+    return recorded;
+  };
+
+  const stockVeloceKmh = runStraightToGate('veloce_gt', 100, 0);
+  const upgradedVeloceKmh = runStraightToGate('veloce_gt', 100, 3);
+  const damagedVeloceKmh = runStraightToGate('veloce_gt', 20, 0);
+  const stockTitanKmh = runStraightToGate('bayside_titan', 100, 0);
+
+  assert.ok(
+    upgradedVeloceKmh > stockVeloceKmh,
+    `Engine Stage 3 (${upgradedVeloceKmh} km/h) must beat stock (${stockVeloceKmh} km/h)`,
+  );
+  assert.ok(
+    damagedVeloceKmh < stockVeloceKmh,
+    `Damaged vehicle (${damagedVeloceKmh} km/h) must be slower than healthy (${stockVeloceKmh} km/h)`,
+  );
+  assert.ok(
+    stockTitanKmh >= oceanGate.thresholds.silver,
+    `Even stock Bayside Titan (${stockTitanKmh} km/h) should achieve at least Silver on Ocean Drive straight`,
+  );
+
+  sys.dispose();
+});
+
+test('Phase 2G-2: Drift Zone activation, genuine slip scoring, frame-rate invariance, and real physics drift', () => {
+  const oceanDrift = DRIFT_ZONE_ACTIVITIES.find((a) => a.id === 'ocean_drive_drift_zone')!;
+  assert.ok(oceanDrift);
+
+  // 21-24. Pure evaluateDriftSample checks
+  // Straight driving (0 deg slip) -> 0 score
+  const straight = evaluateDriftSample({ heading: 0, vx: 0, vz: -20, dt: 1 / 60 });
+  assert.equal(straight.isDrifting, false);
+  assert.equal(straight.pointsDelta, 0);
+
+  // Stationary steering (speed ~0) -> 0 score
+  const stationary = evaluateDriftSample({ heading: 0.5, vx: 0.1, vz: -0.1, dt: 1 / 60 });
+  assert.equal(stationary.isDrifting, false);
+  assert.equal(stationary.pointsDelta, 0);
+
+  // Low speed (< 25 km/h) even with 30 deg slip -> 0 score
+  const slowSlip = evaluateDriftSample({
+    heading: 0,
+    vx: 5 * Math.sin(0.52),
+    vz: -5 * Math.cos(0.52),
+    dt: 1 / 60,
+  });
+  assert.equal(slowSlip.isDrifting, false);
+  assert.equal(slowSlip.pointsDelta, 0);
+
+  // Spinout (> 60 deg slip) -> rejected
+  const spinout = evaluateDriftSample({
+    heading: 0,
+    vx: 15 * Math.sin((75 * Math.PI) / 180),
+    vz: -15 * Math.cos((75 * Math.PI) / 180),
+    dt: 1 / 60,
+  });
+  assert.equal(spinout.isDrifting, false);
+  assert.equal(spinout.pointsDelta, 0);
+
+  // Valid lateral slide (28 deg slip at 54 km/h = 15 m/s) -> accumulates score
+  const validSlide = evaluateDriftSample({
+    heading: 0,
+    vx: 15 * Math.sin((28 * Math.PI) / 180),
+    vz: -15 * Math.cos((28 * Math.PI) / 180),
+    dt: 1 / 60,
+  });
+  assert.equal(validSlide.isDrifting, true);
+  assert.ok(validSlide.pointsDelta > 0);
+
+  // 27. Frame-rate invariance: 60 steps of 1/60s vs 30 steps of 1/30s yield identical total score
+  const slipRad = (28 * Math.PI) / 180;
+  const vx = 15 * Math.sin(slipRad);
+  const vz = -15 * Math.cos(slipRad);
+  let score60 = 0;
+  for (let i = 0; i < 60; i++) {
+    score60 += evaluateDriftSample({ heading: 0, vx, vz, dt: 1 / 60 }).pointsDelta;
+  }
+  let score30 = 0;
+  for (let i = 0; i < 30; i++) {
+    score30 += evaluateDriftSample({ heading: 0, vx, vz, dt: 1 / 30 }).pointsDelta;
+  }
+  assert.ok(
+    Math.abs(score60 - score30) < 1e-6,
+    `Drift score must be frame-rate invariant: 60Hz=${score60} vs 30Hz=${score30}`,
+  );
+
+  // 19, 20, 25, 26. System lifecycle: on-foot ignored, vehicle entry activates, exit finalizes ONCE, re-entry starts fresh
+  const sys = new StreetActivitySystem();
+  // On-foot inside zone does NOT activate
+  const footStep = sys.stepPlayerVehicle({
+    dt: 1 / 60,
+    inVehicle: false,
+    prevX: oceanDrift.x,
+    prevZ: oceanDrift.z,
+    currX: oceanDrift.x,
+    currZ: oceanDrift.z,
+    heading: 0,
+    vx: 0,
+    vz: 0,
+    forwardSpeedMs: 0,
+  });
+  assert.equal(footStep.driftZoneStarted, null);
+  assert.equal(sys.getActiveDriftZoneId(), null);
+
+  // Enter in vehicle
+  const enterStep = sys.stepPlayerVehicle({
+    dt: 1 / 60,
+    inVehicle: true,
+    prevX: oceanDrift.x,
+    prevZ: oceanDrift.z + 21,
+    currX: oceanDrift.x,
+    currZ: oceanDrift.z + 18,
+    heading: 0,
+    vx: 0,
+    vz: -16,
+    forwardSpeedMs: 16,
+  });
+  assert.equal(enterStep.driftZoneStarted?.id, oceanDrift.id);
+  assert.equal(sys.getActiveDriftZoneId(), oceanDrift.id);
+
+  // Drift smoothly along corridor using genuine inertial vehiclePhysics
+  let car = createInitialVehicleState(oceanDrift.x, oceanDrift.z + 18, 0);
+  car.vz = -21;
+  car.speed = 21;
+  for (let i = 0; i < 85; i++) {
+    const prevX = car.x;
+    const prevZ = car.z;
+    const steer = i < 42 ? 1 : -1;
+    const hb = (i >= 2 && i < 18) || (i >= 44 && i < 60);
+    car = stepVehiclePhysics(
+      car,
+      VEHICLE_CATALOG.veloce_gt,
+      { throttle: 1, brake: 0, steer, handbrake: hb },
+      1 / 60,
+      [],
+      0,
+    );
+    // Keep vehicle inside zone width for deterministic straight-corridor drift test
+    car.x = clamp(car.x, oceanDrift.x - 5.5, oceanDrift.x + 5.5);
+    car.z = clamp(car.z, oceanDrift.z - 18, oceanDrift.z + 18);
+    sys.stepPlayerVehicle({
+      dt: 1 / 60,
+      inVehicle: true,
+      prevX,
+      prevZ,
+      currX: car.x,
+      currZ: car.z,
+      heading: car.heading,
+      vx: car.vx,
+      vz: car.vz,
+      forwardSpeedMs: car.speed,
+    });
+  }
+
+  // Exit zone -> finalizes exactly once with positive score
+  const exitStep = sys.stepPlayerVehicle({
+    dt: 1 / 60,
+    inVehicle: true,
+    prevX: oceanDrift.x,
+    prevZ: oceanDrift.z - 19,
+    currX: oceanDrift.x,
+    currZ: oceanDrift.z - 22,
+    heading: 0,
+    vx: 0,
+    vz: -15,
+    forwardSpeedMs: 15,
+  });
+  assert.equal(exitStep.completed.length, 1);
+  assert.equal(exitStep.completed[0].activity.id, oceanDrift.id);
+  assert.ok(
+    exitStep.completed[0].score >= oceanDrift.thresholds.bronze,
+    `Real vehicle handbrake drift should earn at least Bronze (>=${oceanDrift.thresholds.bronze}), got ${exitStep.completed[0].score}`,
+  );
+  assert.equal(sys.getActiveDriftZoneId(), null);
+
+  // Subsequent step outside zone must NOT finalize a second time
+  const afterExit = sys.stepPlayerVehicle({
+    dt: 1 / 60,
+    inVehicle: true,
+    prevX: oceanDrift.x,
+    prevZ: oceanDrift.z - 22,
+    currX: oceanDrift.x,
+    currZ: oceanDrift.z - 24,
+    heading: 0,
+    vx: 0,
+    vz: -15,
+    forwardSpeedMs: 15,
+  });
+  assert.equal(afterExit.completed.length, 0);
+
+  // Re-entering starts a fresh attempt at score 0
+  const reEnter = sys.stepPlayerVehicle({
+    dt: 1 / 60,
+    inVehicle: true,
+    prevX: oceanDrift.x,
+    prevZ: oceanDrift.z + 22,
+    currX: oceanDrift.x,
+    currZ: oceanDrift.z + 18,
+    heading: 0,
+    vx: 0,
+    vz: -15,
+    forwardSpeedMs: 15,
+  });
+  assert.equal(reEnter.driftZoneStarted?.id, oceanDrift.id);
+  const hud = sys.getActiveHudSnapshot(createDefaultStreetActivityRecords());
+  assert.ok(hud !== null && hud.currentScore === 0);
+
+  // Exiting vehicle aborts active attempt cleanly without reward
+  const abortOnFoot = sys.stepPlayerVehicle({
+    dt: 1 / 60,
+    inVehicle: false,
+    prevX: oceanDrift.x,
+    prevZ: oceanDrift.z + 18,
+    currX: oceanDrift.x,
+    currZ: oceanDrift.z + 18,
+    heading: 0,
+    vx: 0,
+    vz: 0,
+    forwardSpeedMs: 0,
+  });
+  assert.equal(abortOnFoot.completed.length, 0);
+  assert.equal(sys.getActiveDriftZoneId(), null);
+  sys.dispose();
+});
+
+test('Phase 2G-2: Incremental medal rewards, personal best isolation, save persistence, migration, and vehicle state preservation', () => {
+  let records = createDefaultStreetActivityRecords();
+  let money = 500;
+
+  // Below Bronze -> no reward, attempts increments
+  const failRes = submitStreetActivityResult({
+    activityId: 'ocean_drive_speed_trap',
+    score: 45,
+    records,
+    money,
+  });
+  assert.equal(failRes.accepted, true);
+  assert.equal(failRes.achievedMedal, 'none');
+  assert.equal(failRes.rewardEarned, 0);
+  assert.equal(failRes.nextMoney, 500);
+  records = failRes.nextRecords;
+  money = failRes.nextMoney;
+
+  // 28. First Bronze grants $100
+  const bronzeRes = submitStreetActivityResult({
+    activityId: 'ocean_drive_speed_trap',
+    score: 64,
+    records,
+    money,
+  });
+  assert.equal(bronzeRes.achievedMedal, 'bronze');
+  assert.equal(bronzeRes.rewardEarned, 100);
+  assert.equal(bronzeRes.nextMoney, 600);
+  assert.equal(bronzeRes.isNewPersonalBest, true);
+  records = bronzeRes.nextRecords;
+  money = bronzeRes.nextMoney;
+
+  // 32. Improving personal best within Bronze grants $0 extra money
+  const betterBronze = submitStreetActivityResult({
+    activityId: 'ocean_drive_speed_trap',
+    score: 72,
+    records,
+    money,
+  });
+  assert.equal(betterBronze.achievedMedal, 'bronze');
+  assert.equal(betterBronze.isNewPersonalBest, true);
+  assert.equal(betterBronze.rewardEarned, 0);
+  assert.equal(betterBronze.nextMoney, 600);
+  assert.equal(betterBronze.nextBestScore, 72);
+  records = betterBronze.nextRecords;
+  money = betterBronze.nextMoney;
+
+  // 29. Improving Bronze -> Silver grants +$100 ($200 cumulative)
+  const silverRes = submitStreetActivityResult({
+    activityId: 'ocean_drive_speed_trap',
+    score: 86,
+    records,
+    money,
+  });
+  assert.equal(silverRes.achievedMedal, 'silver');
+  assert.equal(silverRes.rewardEarned, 100);
+  assert.equal(silverRes.nextMoney, 700);
+  records = silverRes.nextRecords;
+  money = silverRes.nextMoney;
+
+  // 30. Improving Silver -> Gold grants +$150 ($350 cumulative)
+  const goldRes = submitStreetActivityResult({
+    activityId: 'ocean_drive_speed_trap',
+    score: 104,
+    records,
+    money,
+  });
+  assert.equal(goldRes.achievedMedal, 'gold');
+  assert.equal(goldRes.rewardEarned, 150);
+  assert.equal(goldRes.nextMoney, 850);
+  records = goldRes.nextRecords;
+  money = goldRes.nextMoney;
+
+  // 31. Repeating Gold or lower medal grants $0
+  const repeatGold = submitStreetActivityResult({
+    activityId: 'ocean_drive_speed_trap',
+    score: 112,
+    records,
+    money,
+  });
+  assert.equal(repeatGold.achievedMedal, 'gold');
+  assert.equal(repeatGold.isNewPersonalBest, true);
+  assert.equal(repeatGold.rewardEarned, 0);
+  assert.equal(repeatGold.nextMoney, 850);
+  records = repeatGold.nextRecords;
+  money = repeatGold.nextMoney;
+
+  const lowerRepeat = submitStreetActivityResult({
+    activityId: 'ocean_drive_speed_trap',
+    score: 65,
+    records,
+    money,
+  });
+  assert.equal(lowerRepeat.rewardEarned, 0);
+  assert.equal(lowerRepeat.nextBestScore, 112);
+  assert.equal(lowerRepeat.nextBestMedal, 'gold');
+  records = lowerRepeat.nextRecords;
+
+  // 33. Records remain isolated between activities (Downtown untouched)
+  assert.equal(records.downtown_speed_trap.bestScore, 0);
+  assert.equal(records.downtown_speed_trap.bestMedal, 'none');
+  assert.equal(records.downtown_speed_trap.attempts, 0);
+
+  // Direct None -> Gold pays full $350 once, max total across all 10 activities = $3,500
+  let totalPaid = 350; // ocean_drive_speed_trap already Gold
+  for (const act of STREET_ACTIVITIES) {
+    if (act.id === 'ocean_drive_speed_trap') continue;
+    const r = submitStreetActivityResult({
+      activityId: act.id,
+      score: act.thresholds.gold + 10,
+      records,
+      money,
+    });
+    assert.equal(r.rewardEarned, MEDAL_TOTAL_REWARDS.gold);
+    totalPaid += r.rewardEarned;
+    records = r.nextRecords;
+    money = r.nextMoney;
+  }
+  assert.equal(totalPaid, MAX_TOTAL_ACTIVITY_REWARDS);
+  assert.equal(totalPaid, 3500);
+  const summary = getStreetActivityProgressSummary(records);
+  assert.equal(summary.goldCount, 10);
+  assert.equal(summary.medaledCount, 10);
+  assert.equal(summary.totalRewardsEarned, 3500);
+
+  // 34. Save/reload persistence roundtrip
+  const mem = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+  };
+  const save = createDefaultSaveData();
+  save.money = 1450;
+  save.vehicleConditions = { veloce_gt: 68 };
+  save.vehicleUpgrades = { veloce_gt: { engine: 2, handling: 1, brakes: 1 } };
+  save.collectedCollectibleIds = ['ocean_drive_token_01'];
+  save.streetActivityRecords = records;
+  assert.equal(persistSaveData(save, mockStorage), true);
+  const reloaded = loadSaveData(mockStorage);
+  assert.ok(reloaded !== null);
+  assert.equal(reloaded.streetActivityRecords.ocean_drive_speed_trap.bestScore, 112);
+  assert.equal(reloaded.streetActivityRecords.ocean_drive_speed_trap.bestMedal, 'gold');
+  // 37. Vehicle condition, upgrades, and collectibles remain intact
+  assert.equal(reloaded.vehicleConditions.veloce_gt, 68);
+  assert.deepEqual(reloaded.vehicleUpgrades.veloce_gt, { engine: 2, handling: 1, brakes: 1 });
+  assert.deepEqual(reloaded.collectedCollectibleIds, ['ocean_drive_token_01']);
+
+  // 35. Older save without streetActivityRecords migrates cleanly without losing prior progression
+  const legacyRaw = {
+    version: 1,
+    money: 2200,
+    completedMissionIds: ['the_first_ride'],
+    unlockedVehicleIds: ['veloce_gt', 'solstice_royale'],
+    activeMissionId: null,
+    activeCheckpointIndex: 0,
+    discoveredDistricts: [DistrictId.OceanDrive, DistrictId.Downtown],
+    vehicleConditions: { veloce_gt: 74, solstice_royale: 100 },
+    vehicleUpgrades: { veloce_gt: { engine: 1, handling: 2, brakes: 0 } },
+    collectedCollectibleIds: ['ocean_drive_token_01', 'ocean_drive_token_02'],
+  };
+  const migrated = sanitizeSaveData(legacyRaw);
+  assert.ok(migrated !== null);
+  assert.equal(migrated.money, 2200);
+  assert.deepEqual(migrated.completedMissionIds, ['the_first_ride']);
+  assert.deepEqual(migrated.collectedCollectibleIds, ['ocean_drive_token_01', 'ocean_drive_token_02']);
+  assert.equal(migrated.vehicleConditions.veloce_gt, 74);
+  assert.equal(migrated.vehicleUpgrades.veloce_gt.handling, 2);
+  assert.equal(Object.keys(migrated.streetActivityRecords).length, 10);
+  assert.equal(migrated.streetActivityRecords.ocean_drive_speed_trap.attempts, 0);
+
+  // 36. Corrupted/unknown activity records sanitize safely without invalidating save
+  const sanitized = sanitizeStreetActivityRecords({
+    unknown_fake_activity: { bestScore: 999, bestMedal: 'gold', attempts: 5 },
+    ocean_drive_speed_trap: { bestScore: Number.NaN, bestMedal: 'platinum', attempts: -4 },
+    downtown_drift_zone: { bestScore: 185, bestMedal: 'invalid_tier', attempts: 2 },
+    neon_mile_speed_trap: { bestScore: 99999, bestMedal: 'gold', attempts: 3 },
+  });
+  assert.equal('unknown_fake_activity' in sanitized, false);
+  assert.equal(sanitized.ocean_drive_speed_trap.bestScore, 0);
+  assert.equal(sanitized.ocean_drive_speed_trap.bestMedal, 'none');
+  assert.equal(sanitized.ocean_drive_speed_trap.attempts, 0);
+  assert.equal(sanitized.downtown_drift_zone.bestScore, 185);
+  assert.equal(sanitized.downtown_drift_zone.bestMedal, 'gold');
+  assert.equal(sanitized.neon_mile_speed_trap.bestScore, 260);
+});
+
 
 
 

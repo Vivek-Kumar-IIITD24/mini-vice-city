@@ -101,7 +101,9 @@ export function stepVehiclePhysics(
 
   if (input.handbrake) {
     braking = true;
-    const hbDecel = effectiveBraking * 0.85 * (1 - wetRoadFactor * 0.25);
+    const isPowerSlide = input.throttle > 0 && Math.abs(forwardVel) > 6;
+    const hbScale = isPowerSlide ? 0.32 : 0.85;
+    const hbDecel = effectiveBraking * hbScale * (1 - wetRoadFactor * 0.25);
     if (Math.abs(forwardVel) <= hbDecel * safeDt) {
       forwardVel = 0;
     } else {
@@ -169,13 +171,27 @@ export function stepVehiclePhysics(
     handbrakeTurnBoost *
     reverseSign;
 
-  const nextHeading = state.heading + yawRate * safeDt;
+  const dYaw = yawRate * safeDt;
+  const nextHeading = state.heading + dYaw;
+
+  // Inertial lateral slip induced by yaw rotation (controlled by tire slip coupling so
+  // handbrake slides kick the tail out authentically while normal upgraded handling stays planted)
+  const slipCoupling = input.handbrake
+    ? 0.95
+    : 0.52 / (upg.gripScale * upg.gripScale);
+  const slipTransfer = dYaw * slipCoupling;
+  const cosSlip = Math.cos(slipTransfer);
+  const sinSlip = Math.sin(slipTransfer);
+  const slippedForwardVel = forwardVel * cosSlip - lateralVel * sinSlip;
+  let slippedLateralVel = forwardVel * sinSlip + lateralVel * cosSlip;
 
   // Lateral grip damping (handling upgrade sharpens normal cornering while preserving handbrake drifting)
   const baseGrip = input.handbrake ? spec.driftGrip : spec.grip;
   const upgradeGripScale = input.handbrake ? 1.0 : upg.gripScale;
   const effectiveGrip = baseGrip * upgradeGripScale * perf.gripScale * (1 - wetRoadFactor * 0.28);
-  lateralVel *= Math.exp(-effectiveGrip * safeDt);
+  slippedLateralVel *= Math.exp(-effectiveGrip * safeDt);
+  forwardVel = slippedForwardVel;
+  lateralVel = slippedLateralVel;
 
   // Reconstruct world velocity from updated heading
   const nfx = -Math.sin(nextHeading);

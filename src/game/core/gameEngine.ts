@@ -91,6 +91,13 @@ import {
   getViceTokenWorldY,
 } from '../collectibles/collectibleData';
 import { CollectibleSystem } from '../collectibles/collectibleSystem';
+import {
+  STREET_ACTIVITIES,
+  cloneStreetActivityRecords,
+  formatActivityMedalLabel,
+  submitStreetActivityResult,
+} from '../activities/streetActivityData';
+import { StreetActivitySystem } from '../activities/streetActivitySystem';
 import { CinematicPostPipeline } from '../rendering/postProcessing';
 import { DynamicEnvironmentSystem } from '../rendering/environmentReflections';
 
@@ -181,6 +188,7 @@ export class GameEngine {
   private readonly sound: SoundEngine;
   private readonly markers: WorldEffectsAndMarkers;
   private readonly collectibles: CollectibleSystem;
+  private readonly streetActivities: StreetActivitySystem;
   private readonly input: InputManager;
 
   private vehicles: DrivableVehicleEntity[] = [];
@@ -351,6 +359,9 @@ export class GameEngine {
 
     this.collectibles = new CollectibleSystem(this.saveData.collectedCollectibleIds);
     this.scene.add(this.collectibles.root);
+
+    this.streetActivities = new StreetActivitySystem();
+    this.scene.add(this.streetActivities.root);
 
     // Mission state
     this.missionProgress = createMissionProgress(
@@ -540,6 +551,7 @@ export class GameEngine {
     this.smokeEmitAccum = 0;
     this.markers.clearParticles();
     this.collectibles.syncCollectedIds(this.saveData.collectedCollectibleIds, true);
+    this.streetActivities.cancelActiveActivities(true);
     this.resetWorldPositionsForMission('the_first_ride', true);
     this.persistNow();
     this.setGameState(GameState.Playing);
@@ -550,6 +562,7 @@ export class GameEngine {
     this.sound.unlock();
     this.sound.playUiClick();
     this.collectibles.syncCollectedIds(this.saveData.collectedCollectibleIds, true);
+    this.streetActivities.cancelActiveActivities(true);
     const activeId = this.saveData.activeMissionId ?? 'the_first_ride';
     this.resetWorldPositionsForMission(activeId, false);
     this.setGameState(GameState.Playing);
@@ -576,6 +589,7 @@ export class GameEngine {
 
   public returnToTitle(): void {
     this.sound.playUiClick();
+    this.streetActivities.cancelActiveActivities(true);
     this.persistNow();
     this.police.clearWanted();
     this.gameOverSummary = null;
@@ -587,6 +601,7 @@ export class GameEngine {
     this.sound.playUiClick();
     const def = getMissionById(missionId);
     if (!def) return;
+    this.streetActivities.cancelActiveActivities(true);
     this.saveData.activeMissionId = def.id;
     this.saveData.activeCheckpointIndex = 0;
     this.gameOverSummary = null;
@@ -642,6 +657,8 @@ export class GameEngine {
 
     if (this.activeVehicle) {
       this.exitVehicle();
+    } else {
+      this.streetActivities.cancelActiveActivities();
     }
 
     let targetVeh = this.vehicles.find((v) => v.spec.id === specId);
@@ -955,6 +972,7 @@ export class GameEngine {
 
   private exitVehicle(): void {
     if (!this.activeVehicle) return;
+    this.streetActivities.cancelActiveActivities();
     const v = this.activeVehicle;
     // Place character safely beside driver's left door
     const leftX = v.body.x - Math.cos(v.body.heading) * (v.spec.width * 0.5 + 1.05);
@@ -1062,6 +1080,7 @@ export class GameEngine {
         titleFootprints,
       );
       this.collectibles.update(dt, this.timeWeather.nightFactor);
+      this.streetActivities.updateVisuals(dt, this.timeWeather.nightFactor);
       this.sound.updateContinuous({
         dt,
         inVehicle: false,
@@ -1078,6 +1097,7 @@ export class GameEngine {
       // Gentle slow orbit around player on outcome screen
       this.markers.update(dt);
       this.collectibles.update(dt, this.timeWeather.nightFactor);
+      this.streetActivities.updateVisuals(dt, this.timeWeather.nightFactor);
       this.sound.updateContinuous({
         dt,
         inVehicle: false,
@@ -1560,6 +1580,95 @@ export class GameEngine {
       this.emitHudSnapshot();
     }
 
+    // Update Street Activities (5 Speed Traps + 5 Drift Zones)
+    this.streetActivities.updateVisuals(dt, nightFactor);
+    const activeVeh = this.activeVehicle;
+    const actStep = this.streetActivities.stepPlayerVehicle({
+      dt,
+      inVehicle: activeVeh !== null,
+      prevX: prevCollectX,
+      prevZ: prevCollectZ,
+      currX: focusX,
+      currZ: focusZ,
+      heading: activeVeh ? activeVeh.body.heading : this.player.heading,
+      vx: activeVeh ? activeVeh.body.vx : 0,
+      vz: activeVeh ? activeVeh.body.vz : 0,
+      forwardSpeedMs: activeVeh ? activeVeh.body.speed : 0,
+    });
+
+    if (actStep.driftZoneStarted) {
+      this.sound.playDriftZoneStart();
+      this.emitHudSnapshot();
+    }
+
+    if (actStep.completed.length > 0) {
+      for (let i = 0; i < actStep.completed.length; i++) {
+        const ev = actStep.completed[i];
+        const res = submitStreetActivityResult({
+          activityId: ev.activity.id,
+          score: ev.score,
+          records: this.saveData.streetActivityRecords,
+          money: this.saveData.money,
+        });
+        if (!res.accepted || !res.activity) continue;
+
+        this.saveData.streetActivityRecords = res.nextRecords;
+        this.saveData.money = res.nextMoney;
+
+        if (res.activity.type === 'speed_trap') {
+          this.sound.playSpeedTrapTrigger();
+        }
+        this.sound.playActivityResult(
+          res.achievedMedal,
+          res.isNewPersonalBest,
+          res.rewardEarned,
+        );
+
+        if (res.achievedMedal !== 'none') {
+          const burstColor =
+            res.achievedMedal === 'gold'
+              ? 0xfbbf24
+              : res.achievedMedal === 'silver'
+                ? 0xe2e8f0
+                : 0xf59e0b;
+          this.markers.spawnBurst(focusX, focusGroundY + 1.6, focusZ, 18, burstColor, 7.2);
+          if (res.rewardEarned > 0) {
+            this.markers.spawnBurst(focusX, focusGroundY + 1.9, focusZ, 12, 0x2dd4bf, 6.0);
+          }
+        }
+
+        const unit = res.activity.type === 'speed_trap' ? 'KM/H' : 'PTS';
+        const medalLabel = formatActivityMedalLabel(res.achievedMedal);
+        let subtitle: string;
+        if (res.achievedMedal !== 'none') {
+          if (res.rewardEarned > 0 && res.isNewPersonalBest) {
+            subtitle = `${res.score} ${unit} · NEW PERSONAL BEST — ${medalLabel} (+$${res.rewardEarned})`;
+          } else if (res.rewardEarned > 0) {
+            subtitle = `${res.score} ${unit} · ${medalLabel} (+$${res.rewardEarned})`;
+          } else if (res.isNewPersonalBest) {
+            subtitle = `${res.score} ${unit} · NEW PERSONAL BEST — ${medalLabel} · NO REWARD`;
+          } else {
+            subtitle = `${res.score} ${unit} · ${medalLabel} — NO REWARD`;
+          }
+        } else if (res.activity.type === 'drift_zone' && res.score === 0) {
+          subtitle = `0 PTS · SLIDE SIDEWAYS TO SCORE (BRONZE: ${res.activity.thresholds.bronze})`;
+        } else {
+          subtitle = `${res.score} ${unit} · NEED ${res.activity.thresholds.bronze} ${unit} FOR BRONZE`;
+        }
+
+        const accent: HudNotification['accent'] =
+          res.rewardEarned > 0
+            ? 'emerald'
+            : res.achievedMedal === 'gold' || res.isNewPersonalBest
+              ? 'gold'
+              : 'cyan';
+
+        this.pushNotification(res.activity.name.toUpperCase(), subtitle, accent);
+      }
+      this.persistNow();
+      this.emitHudSnapshot();
+    }
+
     // Update Mission Progression & 3D World Markers
     this.updateMissionStep(dt, focusX, focusZ);
     this.markers.update(dt);
@@ -1715,6 +1824,7 @@ export class GameEngine {
   }
 
   private triggerOutcome(outcome: 'busted' | 'wasted'): void {
+    this.streetActivities.cancelActiveActivities(true);
     this.sound.playImpact(0.95);
     const fine = Math.min(this.saveData.money, outcome === 'busted' ? 400 : 300);
     this.saveData.money = Math.max(0, this.saveData.money - fine);
@@ -1775,7 +1885,7 @@ export class GameEngine {
       }
     }
 
-    // Build minimap blips (uncollected Vice Tokens draw beneath mission/vehicle/police markers)
+    // Build minimap blips (collectibles & street activities draw beneath mission/vehicle/police markers)
     const blips: MinimapBlip[] = [];
     const collectedTokenSet = new Set(this.saveData.collectedCollectibleIds);
     for (let i = 0; i < VICE_TOKENS.length; i++) {
@@ -1786,6 +1896,18 @@ export class GameEngine {
         z: tok.z,
         kind: 'collectible',
         color: '#2dd4bf',
+      });
+    }
+    for (let i = 0; i < STREET_ACTIVITIES.length; i++) {
+      const act = STREET_ACTIVITIES[i];
+      const rec = this.saveData.streetActivityRecords[act.id];
+      blips.push({
+        x: act.x,
+        z: act.z,
+        kind: 'activity',
+        color: act.type === 'speed_trap' ? '#22d3ee' : '#e879f9',
+        activityType: act.type,
+        medal: rec ? rec.bestMedal : 'none',
       });
     }
     if (missionTargetPos) {
@@ -1868,6 +1990,10 @@ export class GameEngine {
       vehicleConditions: { ...this.saveData.vehicleConditions },
       vehicleUpgrades: cloneVehicleUpgradesMap(this.saveData.vehicleUpgrades),
       collectedCollectibleIds: [...this.saveData.collectedCollectibleIds],
+      streetActivityRecords: cloneStreetActivityRecords(this.saveData.streetActivityRecords),
+      activeStreetActivity: this.streetActivities.getActiveHudSnapshot(
+        this.saveData.streetActivityRecords,
+      ),
       activeMissionId: this.missionProgress.missionId,
       gameOverSummary: this.gameOverSummary,
       pointerLocked: this.input.isPointerLocked(),
@@ -1908,6 +2034,7 @@ export class GameEngine {
     this.timeWeather.dispose();
     this.markers.dispose();
     this.collectibles.dispose();
+    this.streetActivities.dispose();
     for (const v of this.vehicles) v.rig.dispose();
     disposeSharedVehicleResources();
     this.postPipeline.dispose();

@@ -6,6 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { GameEngine, isWebGL2Supported } from './game/core/gameEngine';
 import { createDefaultSettings } from './game/core/saveSystem';
+import { createDefaultStreetActivityRecords } from './game/activities/streetActivityData';
 import {
   CameraViewMode,
   DistrictId,
@@ -57,6 +58,8 @@ const INITIAL_HUD: HudSnapshot = {
   vehicleConditions: { veloce_gt: 100 },
   vehicleUpgrades: { veloce_gt: { engine: 0, handling: 0, brakes: 0 } },
   collectedCollectibleIds: [],
+  streetActivityRecords: createDefaultStreetActivityRecords(),
+  activeStreetActivity: null,
   activeMissionId: 'the_first_ride',
   gameOverSummary: null,
   pointerLocked: false,

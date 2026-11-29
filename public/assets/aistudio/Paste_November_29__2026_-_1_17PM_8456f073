@@ -1,0 +1,947 @@
+# PHASE 2G-2 — STREET ACTIVITIES, SPEED TRAPS & DRIFT ZONES
+
+You are working on MINI VICE CITY, an existing React + TypeScript + Three.js open-world driving game.
+
+The following phases are complete:
+
+- Phase 2D: Five district architecture systems.
+- Phase 2E-1: Tropical vegetation.
+- Phase 2E-2: Beach, shoreline, surf, boardwalk and marina.
+- Phase 2E-3: Roads, sidewalks and streetscape.
+- Phase 2E-4: Industrial Harbour, watercraft and outdoor decorations.
+- Phase 2E-3.5: Centralized world collision and traversal.
+- Phase 2F-1: Vehicle condition, crash damage and Garage repair.
+- Phase 2F-2: Garage performance upgrades and vehicle tuning.
+- Phase 2G-1: 25 Vice Tokens and district exploration rewards.
+
+The game now has five districts, five main missions, three player-drivable vehicles, AI traffic, pedestrians, police pursuits, vehicle damage, repairs, performance upgrades, collectibles, minimap markers and a persistent in-game economy.
+
+Your task is to make free roam more engaging by introducing repeatable street-driving activities.
+
+**Create 10 activities across the five districts: five Speed Traps and five Drift Zones. Players should earn Bronze, Silver and Gold medals, establish personal bests and earn rewards for improving their results.**
+
+Work directly on the actual project files in Google AI Studio Build mode. Do not merely explain the solution or paste source code into chat.
+
+---
+
+## 1. Inspect the existing implementation first
+
+Inspect the current implementations of:
+
+- `src/game/types.ts`
+- `src/game/core/gameEngine.ts`
+- `src/game/core/saveSystem.ts`
+- `src/game/core/math.ts`
+- `src/game/vehicles/vehiclePhysics.ts`
+- `src/game/vehicles/vehicleCondition.ts`
+- `src/game/vehicles/vehicleUpgrades.ts`
+- `src/game/collectibles/collectibleData.ts`
+- `src/game/collectibles/collectibleSystem.ts`
+- `src/game/missions/missionMarkers.ts`
+- `src/game/world/cityData.ts`
+- `src/game/world/worldCollision.ts`
+- `src/game/world/cityBuilder.ts`
+- `src/ui/GameHud.tsx`
+- `src/ui/Minimap.tsx`
+- `src/ui/PauseMenu.tsx`
+- `src/game/audio/soundEngine.ts`
+- `src/App.tsx`
+- `src/game/core/rules.test.ts`
+
+Trace the existing gameplay update order, vehicle physics state, previous/current vehicle positions, HUD snapshot mechanism, minimap blips, save/load system, reward transactions and audio methods.
+
+Important existing implementation detail:
+
+`MinimapBlip` already supports `kind: 'activity'`.
+
+Extend this existing system and implement proper activity-marker rendering in `Minimap.tsx`. Do not create a duplicate marker system.
+
+Understand Phase 2F-1 and Phase 2F-2 before modifying physics calculations.
+
+Do not break vehicle condition, performance upgrades, collision handling or existing rewards.
+
+---
+
+## 2. Create a dedicated street-activity data model
+
+Prefer dedicated modules:
+
+- `src/game/activities/streetActivityData.ts`
+- `src/game/activities/streetActivitySystem.ts`
+
+Create exactly 10 stable activity definitions:
+
+| District | Speed Traps | Drift Zones |
+|---|---:|---:|
+| Ocean Drive | 1 | 1 |
+| Downtown Vice | 1 | 1 |
+| Coral Heights | 1 | 1 |
+| Industrial Harbour | 1 | 1 |
+| Neon Mile | 1 | 1 |
+| **Total** | **5** | **5** |
+
+Each activity must have:
+
+- Stable unique ID.
+- Display name.
+- District ID.
+- Activity type.
+- World-space location.
+- Required geometry or detection parameters.
+- Bronze, Silver and Gold thresholds.
+- A stable reward definition.
+
+Use descriptive IDs such as:
+
+- `ocean_drive_speed_trap`
+- `ocean_drive_drift_zone`
+- `downtown_speed_trap`
+- `downtown_drift_zone`
+
+Repeat appropriately for the other districts.
+
+All 10 definitions must be deterministic and centrally managed.
+
+Do not randomly change activity locations between sessions.
+
+---
+
+## 3. Select suitable activity locations in the existing city
+
+Inspect the actual generated road network, district layout, collision registry and existing assets.
+
+Choose five appropriate road sections for Speed Traps and five suitable paved sections for Drift Zones.
+
+Every district must contain one of each.
+
+### Speed Trap placement
+
+Use straight, sufficiently long, accessible road sections where a player can approach the measurement gate at speed.
+
+Avoid:
+
+- Intersections.
+- Crosswalks.
+- Traffic signal stop areas.
+- Tight pedestrian spaces.
+- Buildings.
+- Existing collision obstacles.
+- Narrow entrances.
+- Areas with insufficient acceleration distance.
+
+### Drift Zone placement
+
+Use open paved sections with enough width for a vehicle to slide safely.
+
+Prefer long, uninterrupted road sections or suitable open paved areas.
+
+Avoid:
+
+- Crowded intersections.
+- Pedestrian plazas.
+- Beach access ramps.
+- The Marina Pier.
+- Areas with nearby dense street furniture.
+- Places where drifting would require leaving the playable road surface.
+
+Do not reposition existing buildings, roads, trees, streetlights, cargo, street furniture or collectibles.
+
+Do not add new physical ramps or barriers for these activities.
+
+The activity definitions must adapt to the existing world.
+
+Create a documented coordinate table in the completion report.
+
+---
+
+## 4. Implement Speed Trap activities
+
+Each Speed Trap should use a visible measurement gate placed across an appropriate existing road section.
+
+### Visual design
+
+Create an attractive neon speed-measurement structure:
+
+- Two compact vertical posts.
+- A horizontal illuminated crossbar.
+- A clear central measurement area.
+- A distinctive cyan/teal or amber visual style.
+- Subtle animated light pulses.
+- Readable signage such as `SPEED TRAP`.
+
+The gate must be decorative only.
+
+**It must not block vehicles, pedestrians or normal traffic.**
+
+Use shared geometry/material resources or instancing where appropriate.
+
+Do not add unnecessary dynamic lights.
+
+### Detection
+
+Only a player-controlled vehicle can activate a Speed Trap.
+
+Walking through a gate must not activate it.
+
+Use reliable swept-segment crossing detection rather than only checking the vehicle's final position.
+
+The detection system should:
+
+1. Store the vehicle's previous X/Z position.
+2. Read the current X/Z position after physics.
+3. Check whether the movement segment crossed the gate's measurement plane.
+4. Confirm the crossing occurred inside the gate's finite width.
+5. Check the permitted direction of travel.
+6. Calculate the actual vehicle speed at the crossing.
+7. Determine the medal from the configured thresholds.
+8. Submit the result to the reward and record system.
+
+This must work even when a fast vehicle crosses the gate between simulation frames.
+
+Do not trigger the same Speed Trap multiple times from a single crossing.
+
+Require the vehicle to leave and re-approach the gate before attempting it again.
+
+Use a short cooldown as an additional safeguard if necessary.
+
+### Score
+
+The Speed Trap score is the vehicle's actual speed in km/h at the measurement line.
+
+Use the existing physics state and effective vehicle performance.
+
+Engine upgrades should legitimately help the player achieve higher speeds.
+
+Vehicle damage should continue to reduce performance.
+
+Do not use a fabricated or hardcoded speed value.
+
+### Medal thresholds
+
+Each Speed Trap must have its own explicit thresholds:
+
+- Bronze.
+- Silver.
+- Gold.
+
+Use realistic city-road targets that all three player vehicles can potentially reach on an appropriate straight.
+
+The Veloce GT, Solstice Royale and Bayside Titan have different base performance. Do not use thresholds that make a particular vehicle unnecessarily incapable of earning medals.
+
+Start with sensible values around:
+
+- Bronze: 55–65 km/h.
+- Silver: 70–80 km/h.
+- Gold: 85–100 km/h.
+
+Tune individual gates after inspecting road length and available approach distance.
+
+Store thresholds in activity definitions rather than scattered conditionals.
+
+---
+
+## 5. Implement Drift Zone activities
+
+Each Drift Zone should occupy a defined, visible section of existing paved ground.
+
+### Visual design
+
+Use subtle road-level markings:
+
+- Cyan or magenta boundary indicators.
+- Directional arrows.
+- Start/end indicators.
+- A small illuminated `DRIFT ZONE` marker.
+- Optional subtle ground glow.
+
+Do not cover existing road markings excessively.
+
+Do not create physical collision barriers.
+
+Use shared materials and geometry where possible.
+
+### Starting and ending a Drift Zone
+
+A Drift Zone begins when the player enters its defined active area while driving a vehicle.
+
+The zone ends when the player exits the area or the activity is otherwise terminated safely.
+
+The player must remain inside the zone to accumulate drift score.
+
+Walking does not activate a Drift Zone.
+
+Only one Drift Zone may be active at a time.
+
+Do not permit overlapping activity definitions to accumulate duplicate scores.
+
+### Genuine drift detection
+
+A drift must be based on actual vehicle movement.
+
+Use the existing vehicle body's:
+
+- Heading.
+- Longitudinal velocity.
+- Lateral velocity.
+- Actual speed.
+- Current simulation delta time.
+
+Calculate slip angle from the vehicle's forward and lateral velocity components.
+
+Only award drift points when:
+
+- Vehicle speed is sufficiently high.
+- Slip angle exceeds a minimum threshold.
+- Slip angle remains within a sensible controllable range.
+- The vehicle is inside the active Drift Zone.
+
+A sensible starting rule is:
+
+- Minimum speed: 25 km/h.
+- Minimum slip angle: 12 degrees.
+- Maximum useful slip angle: approximately 55–60 degrees.
+
+Do not award drift points for stationary steering, spinning tyres while almost stopped, or simply driving in a straight line.
+
+Handbrake use may help initiate a drift, but it should not be mandatory.
+
+### Drift scoring
+
+Create a deterministic and reusable scoring formula.
+
+Suggested model:
+
+`driftPoints += validDriftFactor × speedFactor × deltaTime × scoreMultiplier`
+
+Where:
+
+- `validDriftFactor` increases with useful slip angle.
+- `speedFactor` rewards meaningful movement without making extremely high speed the only scoring method.
+- `deltaTime` makes the calculation independent of frame rate.
+
+Clamp extreme values.
+
+Prevent score farming by spinning repeatedly in a tiny area.
+
+The score should reward controlled, sustained vehicle drifting.
+
+### Medal thresholds
+
+Each Drift Zone has explicit Bronze, Silver and Gold score thresholds.
+
+Suggested starting values:
+
+- Bronze: 50 points.
+- Silver: 100 points.
+- Gold: 170 points.
+
+Tune these using deterministic simulation tests and actual gameplay.
+
+Do not make Gold impossible without maximum vehicle upgrades.
+
+Do not make Gold automatic from one brief handbrake tap.
+
+When the player leaves the zone, finalize the result and display the achieved score and medal.
+
+---
+
+## 6. Implement a fair medal and reward progression system
+
+The activities should be replayable, but repeatedly driving through an activity must not become an unlimited money exploit.
+
+Use the following reward values:
+
+| Best medal reached | Total reward earned for that activity |
+|---|---:|
+| Bronze | $100 |
+| Silver | $200 |
+| Gold | $350 |
+
+Rewards are based on the highest medal achieved for each activity.
+
+### Reward transaction rules
+
+- First Bronze result: award $100.
+- Improve Bronze to Silver: award an additional $100.
+- Improve Silver to Gold: award an additional $150.
+- Achieve a better score within the same medal: update the personal best, but award no extra money.
+- Repeat the same or a lower medal: no reward.
+- Failing to earn Bronze: no reward.
+
+This makes the total maximum reward across all 10 activities:
+
+**$3,500.**
+
+The player must never receive the same medal-tier reward twice for one activity.
+
+### Atomic reward processing
+
+Create a reusable transaction function in the activity data/system module.
+
+It should:
+
+1. Validate the activity ID.
+2. Validate the new score.
+3. Determine the newly achieved medal.
+4. Compare it with the stored best medal.
+5. Calculate the incremental reward.
+6. Update the personal best score.
+7. Update the best medal.
+8. Update the player's money.
+9. Return a result suitable for the HUD and notifications.
+
+All calculations must be deterministic.
+
+Never allow negative or invalid money balances.
+
+Persist the activity record and money update together.
+
+---
+
+## 7. Store activity records independently
+
+Every activity should have an individual persistent record.
+
+A record should contain:
+
+- Best score.
+- Best medal.
+- Number of completed attempts, if tracked.
+- Any necessary completion metadata.
+
+Use a stable record keyed by activity ID.
+
+Speed Trap records should store best speed.
+
+Drift Zone records should store best drift score.
+
+Do not use one shared high score across all activities.
+
+A player's best result in Ocean Drive must not overwrite the Downtown Vice record.
+
+The activity system should distinguish:
+
+- Never attempted.
+- Attempted but no Bronze medal.
+- Bronze.
+- Silver.
+- Gold.
+
+Keep the data model simple.
+
+---
+
+## 8. Persist activities in the existing save system
+
+Update:
+
+- `src/game/types.ts`
+- `src/game/core/saveSystem.ts`
+
+Extend `SaveData` with a property such as:
+
+`streetActivityRecords`
+
+Use the existing save key:
+
+`mini_vice_city_save_v1`
+
+### Backward compatibility
+
+Older saves will not contain activity records.
+
+On loading an older save:
+
+- Initialize all activity records as unattempted.
+- Preserve player money.
+- Preserve collected Vice Tokens.
+- Preserve district discovery.
+- Preserve vehicle condition.
+- Preserve vehicle upgrades.
+- Preserve mission progress.
+- Preserve completed missions.
+- Preserve best times.
+- Preserve settings and statistics.
+
+Sanitize:
+
+- Unknown activity IDs.
+- Duplicate or malformed data.
+- Invalid scores.
+- Invalid medal labels.
+- Negative attempts.
+- Non-finite numbers.
+
+A corrupted activity record must never invalidate the entire save.
+
+Do not reset the player's existing progression.
+
+Do not change the save key unnecessarily.
+
+Ensure reward and activity-record updates cannot become desynchronized.
+
+---
+
+## 9. Create an efficient activity-system module
+
+The core implementation should preferably live in:
+
+`src/game/activities/streetActivitySystem.ts`
+
+Separate responsibilities:
+
+### Activity data
+
+`streetActivityData.ts`:
+- Activity definitions.
+- District assignment.
+- Thresholds.
+- Rewards.
+- IDs.
+- Progress helpers.
+- Pure scoring and transaction functions.
+
+### Activity system
+
+`streetActivitySystem.ts`:
+- Activity visuals.
+- Activity animation.
+- Speed Trap crossing detection.
+- Drift Zone activation.
+- Drift score accumulation.
+- Completion results.
+- Reset and disposal.
+
+### GameEngine
+
+The GameEngine should:
+
+- Supply previous and current vehicle positions.
+- Supply active vehicle state.
+- Supply vehicle speed, heading and velocity.
+- Detect activity results.
+- Apply the reward transaction.
+- Update persistent records.
+- Emit HUD updates.
+- Trigger audio and notifications.
+- Persist successful activity progress.
+
+Avoid putting all activity logic directly inside the already large `gameEngine.ts`.
+
+Avoid circular imports.
+
+Do not create a separate physics loop.
+
+Keep activity calculations lightweight and deterministic.
+
+---
+
+## 10. Integrate visual activity markers and minimap blips
+
+Update:
+
+- `src/game/activities/streetActivitySystem.ts`
+- `src/ui/Minimap.tsx`
+- `src/game/types.ts`
+- `src/game/core/gameEngine.ts`
+
+Use the existing `MinimapBlip.kind = 'activity'` category.
+
+Render activity markers differently from:
+
+- Gold mission diamonds.
+- Blue vehicle markers.
+- Red police markers.
+- Player direction arrow.
+
+Use a recognizable cyan or magenta activity symbol.
+
+Each uncompleted or replayable activity should have a readable minimap marker.
+
+Include completed medal state where appropriate, but avoid unnecessary minimap clutter.
+
+All activity blips must correspond to actual activity locations.
+
+Do not let activity markers obscure mission markers or the player icon.
+
+The minimap must retain its existing rotation, scaling and world representation.
+
+---
+
+## 11. Integrate HUD activity feedback
+
+Update:
+
+`src/ui/GameHud.tsx`
+
+Add a compact activity display.
+
+### When entering a Drift Zone
+
+Show:
+
+- Activity name.
+- `DRIFT ZONE ACTIVE`.
+- Current drift score.
+- Current best medal, if available.
+
+The score should update at a reasonable UI cadence using the existing HUD snapshot mechanism.
+
+Do not send React state updates on every physics substep.
+
+### When crossing a Speed Trap
+
+Display the measured speed.
+
+Example:
+
+`OCEAN DRIVE SPEED TRAP`
+
+`92 KM/H · SILVER`
+
+### When completing an activity
+
+Show:
+
+- Activity name.
+- Achieved medal.
+- Score.
+- New personal best status.
+- Reward earned, if any.
+
+Examples:
+
+`NEW PERSONAL BEST — GOLD`
+
+`+$350`
+
+Or:
+
+`SILVER — NO REWARD`
+
+when the player repeats an activity without improving the medal.
+
+Use a brief, polished visual notification consistent with the existing HUD.
+
+Do not overlap:
+
+- Mission objectives.
+- Vehicle-condition indicator.
+- Speedometer.
+- Wanted stars.
+- Minimap.
+- Existing collectible progress.
+
+Hide active-activity-specific HUD elements when no activity is running.
+
+Update the HUD through the existing snapshot architecture.
+
+---
+
+## 12. Add activity progress to the Pause Menu
+
+Update:
+
+`src/ui/PauseMenu.tsx`
+
+Do not create a completely separate menu system.
+
+Add a compact Street Activities summary to the existing Pause tab or City Status section.
+
+Show:
+
+- Total activities: 10.
+- Number of activities with at least Bronze.
+- Number of Bronze, Silver and Gold records.
+- Best medal for each activity.
+- Best score for each activity.
+
+Organize the activities by district:
+
+- Ocean Drive.
+- Downtown Vice.
+- Coral Heights.
+- Industrial Harbour.
+- Neon Mile.
+
+Display both Speed Trap and Drift Zone records.
+
+Use actual saved state.
+
+Do not hardcode completion examples.
+
+Do not clutter the existing Garage, Missions or Settings tabs.
+
+Preserve all Phase 2F Garage functionality, including vehicle purchases, condition meters, repairs and upgrades.
+
+---
+
+## 13. Add audio feedback
+
+Update:
+
+`src/game/audio/soundEngine.ts`
+
+Use the existing procedural Web Audio system.
+
+Add suitable short synthesized sounds for:
+
+- Speed Trap activation.
+- Bronze/Silver/Gold medal result.
+- Drift Zone start.
+- Drift Zone completion.
+- New personal best.
+- Reward earned.
+
+Gold should feel more rewarding than Bronze.
+
+Keep audio short and tasteful.
+
+Respect existing master, effects and mute settings.
+
+Do not add external audio files or introduce new dependencies.
+
+Avoid repeating sounds continuously during a Drift Zone.
+
+---
+
+## 14. Prevent activity exploits and handle edge cases
+
+The system must correctly handle:
+
+- Leaving a Drift Zone before Bronze.
+- Re-entering a zone repeatedly.
+- Crossing a Speed Trap in the wrong direction.
+- Driving backward through a gate.
+- Crossing a gate more than once within a short interval.
+- Exiting the vehicle during an active activity.
+- Switching vehicles.
+- Pausing during an activity.
+- Restarting a mission.
+- Returning to the title screen.
+- Loading an existing save.
+- Browser reload during or after an attempt.
+- Vehicle collisions during an activity.
+- Vehicle damage during an activity.
+- Low vehicle condition.
+- Upgraded vehicles.
+- Very high-speed frame-to-frame movement.
+- Invalid or non-finite physics values.
+
+Do not grant an award for an interrupted or invalid attempt.
+
+Ensure that a pause or menu transition cannot accidentally finalize an activity multiple times.
+
+Only one result transaction can be applied per completed attempt.
+
+Do not award scores while the player is on foot.
+
+Do not change the behaviour of normal traffic or police AI.
+
+Do not add collision shapes for visual gates or road markings.
+
+---
+
+## 15. Automated tests
+
+Update:
+
+`src/game/core/rules.test.ts`
+
+Add meaningful unit and integration tests.
+
+At minimum, verify:
+
+### Activity data
+
+1. Exactly 10 activities exist.
+2. Exactly five Speed Traps exist.
+3. Exactly five Drift Zones exist.
+4. Each of the five districts contains one Speed Trap and one Drift Zone.
+5. Activity IDs are unique.
+6. Activity positions are deterministic.
+7. Activity definitions contain valid medal thresholds.
+8. Activity geometry is correctly oriented.
+9. Activity locations do not intersect major static collision obstacles.
+10. Activity locations avoid intersections and crosswalks where required.
+
+### Speed Trap
+
+11. Forward gate crossing is detected.
+12. Reverse/wrong-direction crossing is rejected.
+13. A high-speed movement segment crossing the gate is detected.
+14. A movement segment missing the gate width is rejected.
+15. Speed is calculated from the actual crossing movement.
+16. The same crossing cannot award multiple results.
+17. Medal thresholds classify Bronze, Silver and Gold correctly.
+18. Unrealistic or non-finite speeds are rejected.
+
+### Drift Zone
+
+19. Entering a Drift Zone activates scoring.
+20. On-foot movement cannot activate it.
+21. Straight driving awards no meaningful drift score.
+22. Stationary steering awards no drift score.
+23. Valid lateral sliding accumulates score.
+24. Slip angles outside the useful range are rejected.
+25. Exiting the zone finalizes exactly one result.
+26. Re-entering starts a new attempt.
+27. Frame-rate variations do not materially change scoring for equivalent movement.
+
+### Rewards and persistence
+
+28. First Bronze result grants $100.
+29. Silver improvement grants the additional $100.
+30. Gold improvement grants the additional $150.
+31. Repeating an existing medal does not award money.
+32. Improving personal best within the same medal tier grants no extra money.
+33. Records remain isolated between activities.
+34. Activity results persist after save/reload.
+35. Older saves migrate without losing previous progress.
+36. Invalid and unknown records sanitize safely.
+37. Vehicle condition and upgrade state remain unchanged by activities.
+
+Do not remove, weaken or skip existing tests.
+
+Run the full test suite, including all existing Phase 2D, Phase 2E, Phase 2F and Phase 2G-1 tests.
+
+---
+
+## 16. Live browser verification — two rounds
+
+Use the actual game preview.
+
+### Round 1 — Activity detection and gameplay
+
+Test at 1440×900.
+
+Visit all five districts.
+
+Verify at least one Speed Trap and one Drift Zone in each district.
+
+For Speed Traps:
+
+- Approach in a player-owned vehicle.
+- Cross the gate at low speed.
+- Cross at a higher speed.
+- Verify measured speed.
+- Verify medal classification.
+- Verify the reward is applied only when appropriate.
+- Cross in the wrong direction and confirm no invalid reward.
+- Verify minimap markers and gate visuals.
+
+For Drift Zones:
+
+- Enter in a player-owned vehicle.
+- Drive straight and verify little or no score.
+- Perform a controlled handbrake drift.
+- Verify score accumulation.
+- Exit the zone.
+- Verify medal and result notification.
+- Verify that on-foot movement cannot score.
+
+Test at least one upgraded and one damaged vehicle.
+
+### Round 2 — Rewards, persistence and regression
+
+Verify:
+
+- Bronze reward.
+- Bronze-to-Silver reward increment.
+- Silver-to-Gold reward increment.
+- No repeated cash reward for an unchanged medal.
+- Personal best improves correctly.
+- Independent records across all 10 activities.
+- Pause Menu activity breakdown.
+- Minimap activity markers.
+- Browser reload persistence.
+- Existing collectible progress remains intact.
+- Garage upgrades remain intact.
+- Vehicle condition and repair remain intact.
+- Existing missions still work.
+- Existing police pursuits still work.
+- Existing traffic still behaves correctly.
+- HUD remains readable at 1280×720.
+
+Check browser console errors and warnings.
+
+Use controlled test state when needed, but do not leave test rewards or fake activity records in production state.
+
+Remove temporary debug code and browser captures.
+
+Do not claim every activity was tested in live browser gameplay unless it actually was.
+
+---
+
+## 17. Strict preservation requirements
+
+Preserve every existing completed system:
+
+- Five district architecture systems.
+- All existing buildings and their positions.
+- All 27 tropical palms and park trees.
+- Beach, surf, boardwalk and Marina Pier.
+- All five beach-access openings.
+- Roads, sidewalks, crosswalks, curbs and street furniture.
+- Industrial Harbour cargo, machinery and vehicles.
+- Marina watercraft and district outdoor decorations.
+- Phase 2E-3.5 centralized world collision.
+- All three player vehicles and their models.
+- Vehicle damage and condition HUD.
+- Engine, Handling and Brake upgrades.
+- Garage vehicle purchasing, delivery and repair.
+- AI traffic and VCPD police pursuit.
+- Pedestrian behaviour.
+- All five existing missions.
+- 25 Vice Tokens and their rewards.
+- Existing district exploration rewards.
+- Existing minimap mission, vehicle, police and activity marker architecture.
+- Dynamic weather, sky, ocean, reflections and lighting.
+- Existing procedural audio.
+- Existing save progression and browser-local persistence.
+
+Do not add new districts, missions, vehicles or collectible sets in this phase.
+
+Do not redesign the city.
+
+Do not introduce fuel, insurance, multiplayer or unrelated progression systems.
+
+Keep this phase focused on repeatable Speed Trap and Drift Zone activities.
+
+---
+
+## 18. Validation and completion report
+
+Run:
+
+- `npm test`
+- `npm run lint`
+- `npm run build`
+
+Fix all failures.
+
+Perform both rounds of live browser verification.
+
+Report:
+
+1. Files created and modified.
+2. Exact 10 activity IDs and district distribution.
+3. All activity world coordinates and orientations.
+4. Speed Trap detection and thresholds.
+5. Drift Zone detection and scoring formula.
+6. Medal rules and reward progression.
+7. Personal best and repeat-attempt behaviour.
+8. Visual activity gates and road markings.
+9. Minimap changes.
+10. HUD and Pause Menu changes.
+11. Audio feedback.
+12. Save persistence and backward compatibility.
+13. Automated test count and exact results.
+14. Browser tests actually performed.
+15. Known limitations.
+
+Remove temporary debug hooks and browser captures.
+
+**Completion requirement:** The player must be able to discover and repeatedly play all 10 street activities across the five districts, earn medals through genuine vehicle performance, receive only legitimate incremental rewards, view personal bests and retain all records after browser reload.
+
+Stop after Phase 2G-2. Do not automatically begin Phase 2G-3.

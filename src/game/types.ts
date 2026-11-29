@@ -127,6 +127,30 @@ export interface VehicleUpgradeLevels {
   brakes: number;
 }
 
+export type StreetActivityType = 'speed_trap' | 'drift_zone';
+
+export type StreetActivityMedal = 'none' | 'bronze' | 'silver' | 'gold';
+
+export interface StreetActivityRecord {
+  bestScore: number;
+  bestMedal: StreetActivityMedal;
+  attempts: number;
+}
+
+export interface ActiveStreetActivityHud {
+  activityId: string;
+  name: string;
+  type: StreetActivityType;
+  district: DistrictId;
+  currentScore: number;
+  currentMedal: StreetActivityMedal;
+  bestScore: number;
+  bestMedal: StreetActivityMedal;
+  nextThreshold: number | null;
+  nextMedalLabel: 'BRONZE' | 'SILVER' | 'GOLD' | null;
+  isDriftingNow: boolean;
+}
+
 export interface SaveData {
   version: number;
   money: number;
@@ -145,6 +169,7 @@ export interface SaveData {
   vehicleConditions: Record<string, number>;
   vehicleUpgrades: Record<string, VehicleUpgradeLevels>;
   collectedCollectibleIds: string[];
+  streetActivityRecords: Record<string, StreetActivityRecord>;
   savedAt: number;
 }
 
@@ -154,6 +179,8 @@ export interface MinimapBlip {
   kind: 'mission' | 'vehicle' | 'police' | 'activity' | 'collectible';
   color: string;
   label?: string;
+  activityType?: StreetActivityType;
+  medal?: StreetActivityMedal;
 }
 
 export interface HudNotification {
@@ -210,6 +237,8 @@ export interface HudSnapshot {
   vehicleConditions: Record<string, number>;
   vehicleUpgrades: Record<string, VehicleUpgradeLevels>;
   collectedCollectibleIds: string[];
+  streetActivityRecords: Record<string, StreetActivityRecord>;
+  activeStreetActivity: ActiveStreetActivityHud | null;
   activeMissionId: string | null;
   gameOverSummary: GameOverSummary | null;
   pointerLocked: boolean;
