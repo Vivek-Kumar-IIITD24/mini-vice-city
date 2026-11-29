@@ -84,6 +84,13 @@ import {
   stepMissionProgress,
 } from '../missions/missionData';
 import { WorldEffectsAndMarkers } from '../missions/missionMarkers';
+import {
+  COLLECTIBLE_DISTRICT_LABELS,
+  VICE_TOKENS,
+  collectViceToken,
+  getViceTokenWorldY,
+} from '../collectibles/collectibleData';
+import { CollectibleSystem } from '../collectibles/collectibleSystem';
 import { CinematicPostPipeline } from '../rendering/postProcessing';
 import { DynamicEnvironmentSystem } from '../rendering/environmentReflections';
 
@@ -173,6 +180,7 @@ export class GameEngine {
   private readonly postPipeline: CinematicPostPipeline;
   private readonly sound: SoundEngine;
   private readonly markers: WorldEffectsAndMarkers;
+  private readonly collectibles: CollectibleSystem;
   private readonly input: InputManager;
 
   private vehicles: DrivableVehicleEntity[] = [];
@@ -340,6 +348,9 @@ export class GameEngine {
 
     this.markers = new WorldEffectsAndMarkers();
     this.scene.add(this.markers.root);
+
+    this.collectibles = new CollectibleSystem(this.saveData.collectedCollectibleIds);
+    this.scene.add(this.collectibles.root);
 
     // Mission state
     this.missionProgress = createMissionProgress(
@@ -528,6 +539,7 @@ export class GameEngine {
     }
     this.smokeEmitAccum = 0;
     this.markers.clearParticles();
+    this.collectibles.syncCollectedIds(this.saveData.collectedCollectibleIds, true);
     this.resetWorldPositionsForMission('the_first_ride', true);
     this.persistNow();
     this.setGameState(GameState.Playing);
@@ -537,6 +549,7 @@ export class GameEngine {
   public continueGame(): void {
     this.sound.unlock();
     this.sound.playUiClick();
+    this.collectibles.syncCollectedIds(this.saveData.collectedCollectibleIds, true);
     const activeId = this.saveData.activeMissionId ?? 'the_first_ride';
     this.resetWorldPositionsForMission(activeId, false);
     this.setGameState(GameState.Playing);
@@ -1048,6 +1061,7 @@ export class GameEngine {
         this.world.collision,
         titleFootprints,
       );
+      this.collectibles.update(dt, this.timeWeather.nightFactor);
       this.sound.updateContinuous({
         dt,
         inVehicle: false,
@@ -1063,6 +1077,7 @@ export class GameEngine {
     } else if (this.gameState === GameState.GameOver) {
       // Gentle slow orbit around player on outcome screen
       this.markers.update(dt);
+      this.collectibles.update(dt, this.timeWeather.nightFactor);
       this.sound.updateContinuous({
         dt,
         inVehicle: false,
@@ -1181,6 +1196,8 @@ export class GameEngine {
 
     let throttleActive = false;
     let brakingActive = false;
+    const prevCollectX = this.activeVehicle ? this.activeVehicle.body.x : this.player.x;
+    const prevCollectZ = this.activeVehicle ? this.activeVehicle.body.z : this.player.z;
     const allFootprints = this.collectVehicleFootprints();
 
     if (this.activeVehicle) {
@@ -1486,6 +1503,63 @@ export class GameEngine {
       this.persistNow();
     }
 
+    // Update Vice Token collectibles & swept-segment pickup detection (on foot or in vehicle)
+    this.collectibles.update(dt, nightFactor);
+    const hitTokens = this.collectibles.detectPickupsAlongSegment(
+      prevCollectX,
+      prevCollectZ,
+      focusX,
+      focusZ,
+      this.activeVehicle !== null,
+      this.saveData.collectedCollectibleIds,
+    );
+    if (hitTokens.length > 0) {
+      for (let i = 0; i < hitTokens.length; i++) {
+        const res = collectViceToken({
+          tokenId: hitTokens[i].id,
+          collectedIds: this.saveData.collectedCollectibleIds,
+          money: this.saveData.money,
+        });
+        if (!res.collected || !res.token) continue;
+
+        this.saveData.collectedCollectibleIds = res.nextCollectedIds;
+        this.saveData.money = res.nextMoney;
+        this.collectibles.markCollected(res.token.id);
+
+        const burstY = getViceTokenWorldY(res.token);
+        this.markers.spawnBurst(res.token.x, burstY, res.token.z, 18, 0xfbbf24, 6.4);
+        this.markers.spawnBurst(res.token.x, burstY, res.token.z, 10, 0x2dd4bf, 5.2);
+
+        const distLabel = COLLECTIBLE_DISTRICT_LABELS[res.token.district];
+        if (res.completedAll) {
+          this.markers.spawnBurst(res.token.x, burstY + 0.5, res.token.z, 22, 0x10b981, 8.2);
+          this.sound.playDistrictCompleteFanfare();
+          this.pushNotification(
+            'ALL 25 VICE TOKENS COLLECTED!',
+            `${distLabel} Complete · +$${res.totalReward.toLocaleString()} ($${res.tokenReward} + $${res.districtBonus} Bonus) · ${res.totalCollectedCount}/${res.totalCount}`,
+            'emerald',
+          );
+        } else if (res.completedDistrict) {
+          this.markers.spawnBurst(res.token.x, burstY + 0.4, res.token.z, 16, 0x10b981, 7.4);
+          this.sound.playDistrictCompleteFanfare();
+          this.pushNotification(
+            `${distLabel.toUpperCase()} TOKENS COMPLETE`,
+            `+$${res.totalReward.toLocaleString()} ($${res.tokenReward} + $${res.districtBonus} Bonus) · Total ${res.totalCollectedCount}/${res.totalCount}`,
+            'emerald',
+          );
+        } else {
+          this.sound.playCollectiblePickup();
+          this.pushNotification(
+            `VICE TOKEN COLLECTED (+$${res.tokenReward})`,
+            `${distLabel} ${res.districtCollectedCount}/${res.districtTotalCount} · Total ${res.totalCollectedCount}/${res.totalCount}`,
+            'cyan',
+          );
+        }
+      }
+      this.persistNow();
+      this.emitHudSnapshot();
+    }
+
     // Update Mission Progression & 3D World Markers
     this.updateMissionStep(dt, focusX, focusZ);
     this.markers.update(dt);
@@ -1701,8 +1775,19 @@ export class GameEngine {
       }
     }
 
-    // Build minimap blips
+    // Build minimap blips (uncollected Vice Tokens draw beneath mission/vehicle/police markers)
     const blips: MinimapBlip[] = [];
+    const collectedTokenSet = new Set(this.saveData.collectedCollectibleIds);
+    for (let i = 0; i < VICE_TOKENS.length; i++) {
+      const tok = VICE_TOKENS[i];
+      if (collectedTokenSet.has(tok.id)) continue;
+      blips.push({
+        x: tok.x,
+        z: tok.z,
+        kind: 'collectible',
+        color: '#2dd4bf',
+      });
+    }
     if (missionTargetPos) {
       blips.push({
         x: missionTargetPos.x,
@@ -1782,6 +1867,7 @@ export class GameEngine {
       unlockedVehicleIds: [...this.saveData.unlockedVehicleIds],
       vehicleConditions: { ...this.saveData.vehicleConditions },
       vehicleUpgrades: cloneVehicleUpgradesMap(this.saveData.vehicleUpgrades),
+      collectedCollectibleIds: [...this.saveData.collectedCollectibleIds],
       activeMissionId: this.missionProgress.missionId,
       gameOverSummary: this.gameOverSummary,
       pointerLocked: this.input.isPointerLocked(),
@@ -1821,6 +1907,7 @@ export class GameEngine {
     this.police.dispose();
     this.timeWeather.dispose();
     this.markers.dispose();
+    this.collectibles.dispose();
     for (const v of this.vehicles) v.rig.dispose();
     disposeSharedVehicleResources();
     this.postPipeline.dispose();

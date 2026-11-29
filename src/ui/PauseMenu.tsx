@@ -21,6 +21,11 @@ import {
   getUpgradeStageLabel,
   normalizeVehicleUpgrades,
 } from '../game/vehicles/vehicleUpgrades';
+import {
+  COLLECTIBLE_DISTRICT_ORDER,
+  DISTRICT_COLLECTION_BONUS,
+  getCollectibleProgress,
+} from '../game/collectibles/collectibleData';
 import { SettingsModal } from './SettingsModal';
 
 interface PauseMenuProps {
@@ -63,6 +68,7 @@ export function PauseMenu({
   const [garageFeedback, setGarageFeedback] = useState<{ ok: boolean; message: string } | null>(
     null,
   );
+  const collectibleProgress = getCollectibleProgress(hud.collectedCollectibleIds);
 
   return (
     <div
@@ -86,6 +92,10 @@ export function PauseMenu({
               {hud.districtName} · Balance{' '}
               <span className="text-emerald-300 font-bold tabular-nums">
                 ${hud.money.toLocaleString()}
+              </span>{' '}
+              · Vice Tokens{' '}
+              <span className="text-amber-300 font-bold tabular-nums">
+                {collectibleProgress.collected}/{collectibleProgress.total}
               </span>
             </p>
           </div>
@@ -194,10 +204,74 @@ export function PauseMenu({
                         {hud.unlockedVehicleIds.length} / {GARAGE_IDS.length}
                       </span>
                     </div>
+                    <div className="flex justify-between">
+                      <span className="text-stone-400">Vice Tokens Collected</span>
+                      <span className="text-amber-300 font-bold tabular-nums">
+                        {collectibleProgress.collected} / {collectibleProgress.total}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Per-District Collectible Exploration Progress */}
+                  <div className="mt-4 pt-3 border-t border-stone-800">
+                    <div className="flex items-center justify-between mb-2">
+                      <h4 className="font-display text-[11px] font-bold uppercase tracking-[0.16em] text-amber-300">
+                        District Exploration Tokens
+                      </h4>
+                      <span className="text-[10px] uppercase tracking-wider text-stone-400">
+                        +${DISTRICT_COLLECTION_BONUS} / District
+                      </span>
+                    </div>
+                    <div className="space-y-2">
+                      {COLLECTIBLE_DISTRICT_ORDER.map((distId) => {
+                        const dp = collectibleProgress.byDistrict[distId];
+                        const pct = Math.round((dp.collected / Math.max(1, dp.total)) * 100);
+                        return (
+                          <div key={distId} className="text-[11px]">
+                            <div className="flex items-center justify-between gap-2 mb-0.5">
+                              <span
+                                className={
+                                  dp.complete
+                                    ? 'text-emerald-300 font-semibold'
+                                    : 'text-stone-200'
+                                }
+                              >
+                                {dp.label}
+                              </span>
+                              <div className="flex items-center gap-2 tabular-nums">
+                                <span
+                                  className={
+                                    dp.complete
+                                      ? 'text-emerald-300 font-bold'
+                                      : 'text-teal-300 font-semibold'
+                                  }
+                                >
+                                  {dp.collected}/{dp.total}
+                                </span>
+                                {dp.complete && (
+                                  <span className="text-[9px] font-display font-bold uppercase tracking-wider px-1.5 py-0.5 bg-emerald-500/20 text-emerald-300">
+                                    Done
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="h-1 bg-stone-800 overflow-hidden">
+                              <div
+                                className="h-full transition-all duration-150"
+                                style={{
+                                  width: `${pct}%`,
+                                  backgroundColor: dp.complete ? '#10b981' : '#2dd4bf',
+                                }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
                 <p className="text-[11px] text-stone-400 mt-4 pt-3 border-t border-stone-800 leading-relaxed">
-                  Tip: Drag the mouse on screen to rotate the camera smoothly, press <strong className="text-stone-200">C</strong> while driving to switch camera views, or summon unlocked rides from the Garage tab.
+                  Tip: Collect all 5 Vice Tokens in any district for a <strong className="text-emerald-300">+${DISTRICT_COLLECTION_BONUS}</strong> exploration bonus. Look for teal-gold blips on your minimap.
                 </p>
               </div>
             </div>

@@ -318,6 +318,25 @@ import {
   type VehicleRig,
 } from '../vehicles/vehicleModels';
 import { WorldEffectsAndMarkers } from '../missions/missionMarkers';
+import {
+  COLLECTIBLE_DISTRICT_ORDER,
+  DISTRICT_COLLECTION_BONUS,
+  ON_FOOT_PICKUP_RADIUS,
+  TOKENS_PER_DISTRICT,
+  TOTAL_VICE_TOKENS,
+  VEHICLE_PICKUP_RADIUS,
+  VICE_TOKENS,
+  VICE_TOKEN_REWARD,
+  collectViceToken,
+  findCollectibleTokensAlongSegment,
+  getCollectibleProgress,
+  getDistrictCollectibleProgress,
+  getViceTokenGroundY,
+  getViceTokenWorldY,
+  isDistrictCollectionComplete,
+  sanitizeCollectedCollectibleIds,
+} from '../collectibles/collectibleData';
+import { CollectibleSystem } from '../collectibles/collectibleSystem';
 import { DistrictId, GraphicsQuality, TimePreset, VehicleKind, WeatherType } from '../types';
 
 function createMockTextures(): ProceduralTextureSet {
@@ -6697,6 +6716,266 @@ test('Phase 2F-2: Engine, Handling & Brake physics scaling, combined condition i
   police.dispose();
   dummyShadow.dispose();
 });
+
+test('Phase 2G-1: Vice Token placements, world clearances, atomic rewards, swept-segment pickup, save compatibility, and 3D system lifecycle', () => {
+  // 1. Exact count, unique IDs, and 5 tokens per district across all 5 districts
+  assert.equal(VICE_TOKENS.length, TOTAL_VICE_TOKENS);
+  assert.equal(TOTAL_VICE_TOKENS, 25);
+
+  const seenIds = new Set<string>();
+  const districtCounts = new Map<DistrictId, number>();
+  for (const token of VICE_TOKENS) {
+    assert.ok(token.id.length > 0, 'Token ID must be non-empty');
+    assert.ok(!seenIds.has(token.id), `Duplicate token ID: ${token.id}`);
+    seenIds.add(token.id);
+    assert.equal(token.reward, VICE_TOKEN_REWARD);
+    assert.equal(
+      getDistrictAt(token.x, token.z),
+      token.district,
+      `Token ${token.id} at (${token.x}, ${token.z}) must reside inside ${token.district}`,
+    );
+    districtCounts.set(token.district, (districtCounts.get(token.district) ?? 0) + 1);
+  }
+
+  for (const dist of COLLECTIBLE_DISTRICT_ORDER) {
+    assert.equal(
+      districtCounts.get(dist),
+      TOKENS_PER_DISTRICT,
+      `District ${dist} must have exactly ${TOKENS_PER_DISTRICT} Vice Tokens`,
+    );
+  }
+
+  // 2. Minimum pairwise separation & clear of real world colliders and spawn points
+  const layout = generateCityLayout();
+  const mockTextures = createMockTextures();
+  const world = buildCityWorld(layout, mockTextures);
+
+  for (let i = 0; i < VICE_TOKENS.length; i++) {
+    const a = VICE_TOKENS[i];
+    // Minimum spacing between any two tokens
+    for (let j = i + 1; j < VICE_TOKENS.length; j++) {
+      const b = VICE_TOKENS[j];
+      const d = Math.hypot(a.x - b.x, a.z - b.z);
+      assert.ok(d >= 12, `Tokens ${a.id} and ${b.id} are too close (${d.toFixed(2)}m)`);
+    }
+
+    // Must be inside playable bounds & finite ground height
+    const clamped = clampWorldPlayablePosition(a.x, a.z, 0.5, 'player');
+    assert.ok(
+      Math.hypot(clamped.x - a.x, clamped.z - a.z) < 0.01,
+      `Token ${a.id} must lie inside playable world bounds`,
+    );
+    const groundY = getViceTokenGroundY(a);
+    const worldY = getViceTokenWorldY(a);
+    assert.ok(Number.isFinite(groundY) && groundY >= -0.2 && groundY <= 2.0, `Token ${a.id} groundY out of range: ${groundY}`);
+    assert.ok(worldY > groundY + 0.8 && worldY < groundY + 2.2, `Token ${a.id} hover height out of range`);
+
+    // Must be clear of buildings, props, trees, barriers (1.15m clearance radius)
+    const resolved = world.collision.resolveCircle(a.x, a.z, 1.15, COLLISION_MASK.PLAYER);
+    assert.equal(
+      resolved.hit,
+      false,
+      `Token ${a.id} at (${a.x}, ${a.z}) collides with ${resolved.hitId ?? 'obstacle'}`,
+    );
+
+    // Must not sit on top of initial player spawn
+    const distFromSpawn = Math.hypot(a.x - layout.playerSpawn.x, a.z - layout.playerSpawn.z);
+    assert.ok(distFromSpawn >= 5.0, `Token ${a.id} is too close to player spawn (${distFromSpawn.toFixed(2)}m)`);
+  }
+
+  // 3. Atomic collection rewards: +$150 per token, zero double collection, +$250 district bonus once, all 25 total
+  let collectedIds: string[] = [];
+  let money = 500;
+
+  const oceanTokens = VICE_TOKENS.filter((t) => t.district === DistrictId.OceanDrive);
+  for (let i = 0; i < oceanTokens.length; i++) {
+    const tok = oceanTokens[i];
+    const res = collectViceToken({ tokenId: tok.id, collectedIds, money });
+    assert.equal(res.collected, true);
+    assert.equal(res.tokenReward, VICE_TOKEN_REWARD);
+
+    if (i < oceanTokens.length - 1) {
+      assert.equal(res.completedDistrict, false);
+      assert.equal(res.districtBonus, 0);
+      assert.equal(res.totalReward, VICE_TOKEN_REWARD);
+    } else {
+      assert.equal(res.completedDistrict, true);
+      assert.equal(res.districtBonus, DISTRICT_COLLECTION_BONUS);
+      assert.equal(res.totalReward, VICE_TOKEN_REWARD + DISTRICT_COLLECTION_BONUS);
+    }
+
+    collectedIds = res.nextCollectedIds;
+    money = res.nextMoney;
+
+    // Attempting to collect the exact same token again must be an atomic no-op
+    const dup = collectViceToken({ tokenId: tok.id, collectedIds, money });
+    assert.equal(dup.collected, false);
+    assert.equal(dup.totalReward, 0);
+    assert.equal(dup.nextMoney, money);
+    assert.equal(dup.nextCollectedIds.length, collectedIds.length);
+  }
+
+  assert.equal(money, 500 + 5 * VICE_TOKEN_REWARD + DISTRICT_COLLECTION_BONUS);
+  assert.equal(isDistrictCollectionComplete(collectedIds, DistrictId.OceanDrive), true);
+  assert.equal(getDistrictCollectibleProgress(collectedIds, DistrictId.OceanDrive).collected, 5);
+  assert.equal(getDistrictCollectibleProgress(collectedIds, DistrictId.Downtown).collected, 0);
+
+  // Collect remaining 20 tokens across the other 4 districts
+  const remaining = VICE_TOKENS.filter((t) => t.district !== DistrictId.OceanDrive);
+  let completedAllTriggers = 0;
+  for (const tok of remaining) {
+    const res = collectViceToken({ tokenId: tok.id, collectedIds, money });
+    assert.equal(res.collected, true);
+    if (res.completedAll) completedAllTriggers += 1;
+    collectedIds = res.nextCollectedIds;
+    money = res.nextMoney;
+  }
+
+  assert.equal(completedAllTriggers, 1, 'completedAll must fire exactly once on the 25th token');
+  assert.equal(collectedIds.length, 25);
+  assert.equal(money, 500 + 25 * VICE_TOKEN_REWARD + 5 * DISTRICT_COLLECTION_BONUS);
+  const fullSummary = getCollectibleProgress(collectedIds);
+  assert.equal(fullSummary.allComplete, true);
+  assert.equal(fullSummary.remaining, 0);
+
+  // 4. Swept-segment pickup detection (on-foot, in-vehicle, high-speed anti-tunneling, already-collected ignore)
+  const targetTok = VICE_TOKENS[0];
+  // On-foot hit inside radius, miss outside radius
+  const onFootHit = findCollectibleTokensAlongSegment({
+    prevX: targetTok.x - ON_FOOT_PICKUP_RADIUS * 0.6,
+    prevZ: targetTok.z,
+    currX: targetTok.x - ON_FOOT_PICKUP_RADIUS * 0.5,
+    currZ: targetTok.z,
+    inVehicle: false,
+    collectedIds: [],
+  });
+  assert.equal(onFootHit.length, 1);
+  assert.equal(onFootHit[0].id, targetTok.id);
+
+  const onFootMiss = findCollectibleTokensAlongSegment({
+    prevX: targetTok.x + ON_FOOT_PICKUP_RADIUS + 0.5,
+    prevZ: targetTok.z,
+    currX: targetTok.x + ON_FOOT_PICKUP_RADIUS + 0.8,
+    currZ: targetTok.z,
+    inVehicle: false,
+    collectedIds: [],
+  });
+  assert.equal(onFootMiss.length, 0);
+
+  // Vehicle radius larger than on-foot radius
+  const vehEdgeHit = findCollectibleTokensAlongSegment({
+    prevX: targetTok.x + (ON_FOOT_PICKUP_RADIUS + VEHICLE_PICKUP_RADIUS) * 0.5,
+    prevZ: targetTok.z,
+    currX: targetTok.x + (ON_FOOT_PICKUP_RADIUS + VEHICLE_PICKUP_RADIUS) * 0.5,
+    currZ: targetTok.z,
+    inVehicle: true,
+    collectedIds: [],
+  });
+  assert.equal(vehEdgeHit.length, 1);
+
+  // High-speed vehicle tunneling across token in a single frame still collects cleanly
+  const highSpeedSweep = findCollectibleTokensAlongSegment({
+    prevX: targetTok.x - 14,
+    prevZ: targetTok.z,
+    currX: targetTok.x + 14,
+    currZ: targetTok.z,
+    inVehicle: true,
+    collectedIds: [],
+  });
+  assert.equal(highSpeedSweep.length, 1);
+  assert.equal(highSpeedSweep[0].id, targetTok.id);
+
+  // Already-collected token is ignored by swept segment
+  const ignoredHit = findCollectibleTokensAlongSegment({
+    prevX: targetTok.x - 1,
+    prevZ: targetTok.z,
+    currX: targetTok.x + 1,
+    currZ: targetTok.z,
+    inVehicle: true,
+    collectedIds: [targetTok.id],
+  });
+  assert.equal(ignoredHit.length, 0);
+
+  // 5. Save system backward compatibility, sanitization & persistence roundtrip
+  const legacySaveRaw = {
+    version: 1,
+    money: 1200,
+    completedMissionIds: ['the_first_ride'],
+    unlockedVehicleIds: ['veloce_gt'],
+    activeMissionId: null,
+    activeCheckpointIndex: 0,
+    discoveredDistricts: [DistrictId.OceanDrive],
+  };
+  const migrated = sanitizeSaveData(legacySaveRaw);
+  assert.ok(migrated !== null);
+  assert.deepEqual(migrated.collectedCollectibleIds, []);
+
+  // Sanitizer strips unknown/duplicate/non-string IDs
+  const cleaned = sanitizeCollectedCollectibleIds([
+    'ocean_drive_token_01',
+    'ocean_drive_token_01',
+    'fake_token_99',
+    42,
+    null,
+    'downtown_vice_token_03',
+  ]);
+  assert.deepEqual(cleaned, ['ocean_drive_token_01', 'downtown_vice_token_03']);
+
+  // Persist & reload roundtrip
+  const mem = new Map<string, string>();
+  const mockStorage = {
+    getItem: (k: string) => mem.get(k) ?? null,
+    setItem: (k: string, v: string) => {
+      mem.set(k, v);
+    },
+  };
+  const save = createDefaultSaveData();
+  save.collectedCollectibleIds = ['ocean_drive_token_01', 'neon_mile_token_01'];
+  save.money = 800;
+  assert.equal(persistSaveData(save, mockStorage), true);
+  const reloaded = loadSaveData(mockStorage);
+  assert.ok(reloaded !== null);
+  assert.deepEqual(reloaded.collectedCollectibleIds, ['ocean_drive_token_01', 'neon_mile_token_01']);
+  assert.equal(reloaded.money, 800);
+
+  // 6. 3D CollectibleSystem lifecycle, geometry/normal integrity, animation, hiding, and disposal
+  const system = new CollectibleSystem(['ocean_drive_token_01']);
+  assert.equal(system.getVisibleUncollectedCount(), 24);
+  assert.equal(system.root.children.length, 4, 'InstancedMesh batching must use 4 meshes total');
+
+  for (const child of system.root.children) {
+    const inst = child as THREE.InstancedMesh;
+    const pos = inst.geometry.getAttribute('position');
+    const norm = inst.geometry.getAttribute('normal');
+    assert.ok(pos && pos.count > 0, 'Collectible InstancedMesh must have non-empty position attribute');
+    assert.ok(norm && norm.count === pos.count, 'Collectible InstancedMesh must have matching normal attribute');
+    for (let i = 0; i < pos.count; i++) {
+      assert.ok(
+        Number.isFinite(pos.getX(i)) && Number.isFinite(pos.getY(i)) && Number.isFinite(pos.getZ(i)),
+        'Collectible vertex position must be finite',
+      );
+      const nLen = Math.hypot(norm.getX(i), norm.getY(i), norm.getZ(i));
+      assert.ok(
+        Number.isFinite(nLen) && nLen >= 0.85 && nLen <= 1.15,
+        `Collectible vertex normal must be unit-length, got ${nLen}`,
+      );
+    }
+  }
+
+  system.markCollected('downtown_vice_token_01');
+  assert.equal(system.getVisibleUncollectedCount(), 23);
+
+  // Step animation through pickup pop-out in both day and night lighting
+  for (let step = 0; step < 30; step++) {
+    system.update(1 / 60, step < 15 ? 0 : 1);
+  }
+  system.syncCollectedIds([], true);
+  assert.equal(system.getVisibleUncollectedCount(), 25, 'New game sync must restore all 25 tokens');
+
+  system.dispose();
+  world.dispose();
+});
+
 
 
 

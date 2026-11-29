@@ -144,13 +144,14 @@ export interface SaveData {
   settings: GameSettings;
   vehicleConditions: Record<string, number>;
   vehicleUpgrades: Record<string, VehicleUpgradeLevels>;
+  collectedCollectibleIds: string[];
   savedAt: number;
 }
 
 export interface MinimapBlip {
   x: number;
   z: number;
-  kind: 'mission' | 'vehicle' | 'police' | 'activity';
+  kind: 'mission' | 'vehicle' | 'police' | 'activity' | 'collectible';
   color: string;
   label?: string;
 }
@@ -208,6 +209,7 @@ export interface HudSnapshot {
   unlockedVehicleIds: string[];
   vehicleConditions: Record<string, number>;
   vehicleUpgrades: Record<string, VehicleUpgradeLevels>;
+  collectedCollectibleIds: string[];
   activeMissionId: string | null;
   gameOverSummary: GameOverSummary | null;
   pointerLocked: boolean;

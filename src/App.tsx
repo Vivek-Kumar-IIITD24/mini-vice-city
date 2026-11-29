@@ -56,6 +56,7 @@ const INITIAL_HUD: HudSnapshot = {
   unlockedVehicleIds: ['veloce_gt'],
   vehicleConditions: { veloce_gt: 100 },
   vehicleUpgrades: { veloce_gt: { engine: 0, handling: 0, brakes: 0 } },
+  collectedCollectibleIds: [],
   activeMissionId: 'the_first_ride',
   gameOverSummary: null,
   pointerLocked: false,

@@ -135,6 +135,25 @@ export function Minimap({
           ctx.fillRect(bx - 3, by - 3, 6, 6);
           ctx.strokeRect(bx - 3, by - 3, 6, 6);
         }
+      } else if (b.kind === 'collectible') {
+        if (bx >= 5 && bx <= w - 5 && by >= 5 && by <= h - 5) {
+          // Crisp teal-and-gold Vice Token medallion blip (distinct from mission diamond, blue car, red police)
+          ctx.save();
+          ctx.translate(bx, by);
+          ctx.fillStyle = '#2dd4bf';
+          ctx.strokeStyle = '#090b12';
+          ctx.lineWidth = 1.5;
+          ctx.beginPath();
+          ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+
+          ctx.fillStyle = '#fde047';
+          ctx.beginPath();
+          ctx.arc(0, 0, 1.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
       }
     }
 

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { CameraViewMode, HudSnapshot, WeatherType } from '../game/types';
 import { describeVehicleCondition } from '../game/vehicles/vehicleCondition';
+import { getCollectibleProgress } from '../game/collectibles/collectibleData';
 import { Minimap } from './Minimap';
 
 interface GameHudProps {
@@ -46,6 +47,8 @@ export function GameHud({
 
   const hpPercent = Math.max(0, Math.min(100, (hud.health / hud.maxHealth) * 100));
   const ghostPercent = Math.max(0, Math.min(100, (ghostHealth / hud.maxHealth) * 100));
+  const tokenProgress = getCollectibleProgress(hud.collectedCollectibleIds);
+  const districtTokens = tokenProgress.byDistrict[hud.district];
 
   return (
     <div className="fixed inset-0 z-10 pointer-events-none select-none">
@@ -182,6 +185,36 @@ export function GameHud({
           aria-label={`Balance $${hud.money}`}
         >
           ${hud.money.toLocaleString()}
+        </div>
+
+        {/* Vice Tokens Readout (Total + Current District) */}
+        <div
+          className="flex items-center gap-2 px-2.5 py-1 border-r-2 border-teal-400 text-[11px] font-display font-bold uppercase tracking-[0.14em]"
+          style={{ backgroundColor: 'rgba(9, 12, 22, 0.84)' }}
+          aria-label={`Vice Tokens ${tokenProgress.collected} of ${tokenProgress.total}, ${districtTokens.label} ${districtTokens.collected} of ${districtTokens.total}`}
+        >
+          <svg viewBox="0 0 24 24" className="w-3.5 h-3.5 shrink-0" aria-hidden="true">
+            <path
+              d="M12 2.2l2.95 5.98 6.6.96-4.78 4.65 1.13 6.57L12 17.25l-5.9 3.11 1.13-6.57L2.45 9.14l6.6-.96L12 2.2z"
+              fill="#fbbf24"
+              stroke="#2dd4bf"
+              strokeWidth="1.6"
+            />
+          </svg>
+          <span className="text-stone-300">TOKENS</span>
+          <span className="tabular-nums text-amber-300">
+            {tokenProgress.collected}/{tokenProgress.total}
+          </span>
+          <span className="text-stone-600" aria-hidden="true">
+            |
+          </span>
+          <span
+            className={`tabular-nums ${
+              districtTokens.complete ? 'text-emerald-300' : 'text-teal-300'
+            }`}
+          >
+            {districtTokens.collected}/{districtTokens.total}
+          </span>
         </div>
 
         {/* Health Bar with Trailing Damage Ghost */}
