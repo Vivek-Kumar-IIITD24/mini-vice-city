@@ -258,6 +258,94 @@ export function Minimap({
           continue;
         }
 
+        if (b.eventCategory === 'civilian_assistance') {
+          const clampToEdge =
+            b.markerRole === 'assistance_dropoff' ||
+            b.markerRole === 'assistance_escort_dest' ||
+            b.markerRole === 'assistance_npc' ||
+            b.markerRole === 'assistance_escort_veh';
+          if (clampToEdge) {
+            const dx = bx - cx;
+            const dy = by - cy;
+            const maxR = cx - 8;
+            const dist = Math.hypot(dx, dy);
+            if (dist > maxR && dist > 0.001) {
+              bx = cx + (dx / dist) * maxR;
+              by = cy + (dy / dist) * maxR;
+            }
+          } else {
+            const dx = bx - cx;
+            const dy = by - cy;
+            const maxR = cx - 8;
+            const dist = Math.hypot(dx, dy);
+            if (dist > maxR && dist > 0.001) {
+              bx = cx + (dx / dist) * maxR;
+              by = cy + (dy / dist) * maxR;
+            }
+          }
+
+          ctx.save();
+          ctx.translate(bx, by);
+          if (b.markerRole === 'assistance_pickup') {
+            // Teal square parcel crate with amber strap
+            ctx.fillStyle = '#2dd4bf';
+            ctx.strokeStyle = '#090b12';
+            ctx.lineWidth = 1.6;
+            ctx.fillRect(-4.4, -4.4, 8.8, 8.8);
+            ctx.strokeRect(-4.4, -4.4, 8.8, 8.8);
+            ctx.fillStyle = '#f59e0b';
+            ctx.fillRect(-4.0, -1.0, 8.0, 2.0);
+          } else if (b.markerRole === 'assistance_dropoff') {
+            // Emerald diamond dropoff / safe zone
+            ctx.rotate(Math.PI / 4);
+            ctx.fillStyle = b.color || '#10b981';
+            ctx.strokeStyle = '#090b12';
+            ctx.lineWidth = 1.8;
+            ctx.fillRect(-4.6, -4.6, 9.2, 9.2);
+            ctx.strokeRect(-4.6, -4.6, 9.2, 9.2);
+            ctx.fillStyle = '#f8fafc';
+            ctx.fillRect(-1.7, -1.7, 3.4, 3.4);
+          } else if (b.markerRole === 'assistance_escort_veh') {
+            // Sky-blue escorted vehicle shield marker
+            ctx.fillStyle = '#38bdf8';
+            ctx.strokeStyle = '#090b12';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.moveTo(0, -5.0);
+            ctx.lineTo(4.4, -1.8);
+            ctx.lineTo(3.2, 4.4);
+            ctx.lineTo(-3.2, 4.4);
+            ctx.lineTo(-4.4, -1.8);
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          } else if (b.markerRole === 'assistance_escort_dest') {
+            // Emerald/sky checkered escort destination diamond
+            ctx.rotate(Math.PI / 4);
+            ctx.fillStyle = '#10b981';
+            ctx.strokeStyle = '#090b12';
+            ctx.lineWidth = 1.8;
+            ctx.fillRect(-4.6, -4.6, 9.2, 9.2);
+            ctx.strokeRect(-4.6, -4.6, 9.2, 9.2);
+            ctx.fillStyle = '#38bdf8';
+            ctx.fillRect(-2, -2, 4, 4);
+          } else {
+            // assistance_start / assistance_npc: emerald circle with cross (+)
+            ctx.fillStyle = b.color || '#34d399';
+            ctx.strokeStyle = '#090b12';
+            ctx.lineWidth = 1.6;
+            ctx.beginPath();
+            ctx.arc(0, 0, 4.8, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+            ctx.fillStyle = '#090b12';
+            ctx.fillRect(-0.9, -2.7, 1.8, 5.4);
+            ctx.fillRect(-2.7, -0.9, 5.4, 1.8);
+          }
+          ctx.restore();
+          continue;
+        }
+
         const dx = bx - cx;
         const dy = by - cy;
         const maxR = cx - 8;

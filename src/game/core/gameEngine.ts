@@ -100,6 +100,8 @@ import {
 } from '../activities/streetActivityData';
 import { StreetActivitySystem } from '../activities/streetActivitySystem';
 import {
+  CIVILIAN_ASSISTANCE_EVENTS,
+  CivilianAssistanceSystem,
   DynamicEventCategory,
   DynamicEventManager,
   DynamicEventState,
@@ -108,6 +110,8 @@ import {
   RoadIncidentSystem,
   STREET_RACES,
   StreetRaceSystem,
+  createExpressParcelGroup,
+  disposeCivilianAssistanceSharedResources,
   disposeRoadIncidentSharedResources,
   disposeStreetRaceSharedResources,
 } from '../events';
@@ -213,6 +217,7 @@ export class GameEngine {
   private readonly streetActivities: StreetActivitySystem;
   private readonly roadIncidents: RoadIncidentSystem;
   private readonly streetRaces: StreetRaceSystem;
+  private readonly civilianAssistance: CivilianAssistanceSystem;
   private readonly dynamicEvents: DynamicEventManager;
   private readonly dynamicEventSnapshot: DynamicEventWorldSnapshot;
   private readonly input: InputManager;
@@ -220,6 +225,8 @@ export class GameEngine {
   private vehicles: DrivableVehicleEntity[] = [];
   private activeVehicle: DrivableVehicleEntity | null = null;
   private nearbyVehicle: DrivableVehicleEntity | null = null;
+  private vehicleParcelMesh: THREE.Group | null = null;
+  private vehicleParcelParent: THREE.Group | null = null;
   private readonly pooledVehicleFootprints: ExternalVehicleFootprint[] = [];
 
   private gameState: GameState = GameState.Title;
@@ -425,6 +432,19 @@ export class GameEngine {
     });
     this.scene.add(this.streetRaces.root);
 
+    this.civilianAssistance = new CivilianAssistanceSystem({
+      contactShadowMap: this.textures.contactShadowMap,
+      worldCollision: this.world.collision,
+      onParcelCarryChanged: (carrying) => {
+        this.syncCarriedParcelVisual(carrying);
+        this.emitHudSnapshot();
+      },
+      onAssistanceBurst: (x, y, z, colorHex) => {
+        this.markers.spawnBurst(x, y, z, 22, colorHex, 7.2);
+      },
+    });
+    this.scene.add(this.civilianAssistance.root);
+
     this.dynamicEventSnapshot = {
       dt: 0,
       gameState: GameState.Title,
@@ -482,8 +502,13 @@ export class GameEngine {
       DynamicEventCategory.StreetRace,
       this.streetRaces.createHandler(),
     );
+    this.dynamicEvents.registerCategoryHandler(
+      DynamicEventCategory.CivilianAssistance,
+      this.civilianAssistance.createHandler(),
+    );
     this.dynamicEvents.registerEvents(ROAD_INCIDENTS);
     this.dynamicEvents.registerEvents(STREET_RACES);
+    this.dynamicEvents.registerEvents(CIVILIAN_ASSISTANCE_EVENTS);
     this.dynamicEvents.loadPersistence(this.saveData.dynamicEvents);
 
     // Mission state
@@ -695,6 +720,10 @@ export class GameEngine {
     const raceFps = this.streetRaces.getVehicleFootprints();
     for (let i = 0; i < raceFps.length; i++) {
       out.push(raceFps[i]);
+    }
+    const assistanceFps = this.civilianAssistance.getVehicleFootprints();
+    for (let i = 0; i < assistanceFps.length; i++) {
+      out.push(assistanceFps[i]);
     }
     return out;
   }
@@ -1135,10 +1164,33 @@ export class GameEngine {
   // VEHICLE ENTER / EXIT INTERACTION
   // -------------------------------------------------------
 
+  private syncCarriedParcelVisual(carrying: boolean): void {
+    this.player.setCarryingParcel(carrying && this.activeVehicle === null);
+
+    if (this.vehicleParcelParent && this.vehicleParcelMesh) {
+      this.vehicleParcelParent.remove(this.vehicleParcelMesh);
+      this.vehicleParcelParent = null;
+    }
+
+    if (carrying && this.activeVehicle) {
+      if (!this.vehicleParcelMesh) {
+        this.vehicleParcelMesh = createExpressParcelGroup(
+          this.textures.contactShadowMap,
+          0.85,
+        );
+      }
+      this.vehicleParcelMesh.position.set(0.36, 0.62, 0.06);
+      this.vehicleParcelMesh.rotation.set(0, 0.14, 0);
+      this.activeVehicle.rig.bodyGroup.add(this.vehicleParcelMesh);
+      this.vehicleParcelParent = this.activeVehicle.rig.bodyGroup;
+    }
+  }
+
   private enterVehicle(veh: DrivableVehicleEntity): void {
     this.activeVehicle = veh;
     this.player.setVisible(false);
     this.player.setPosition(veh.body.x, veh.body.z, veh.body.heading);
+    this.syncCarriedParcelVisual(this.civilianAssistance.isCarryingParcel());
     this.sound.playDoorLatch(true);
     this.emitHudSnapshot();
   }
@@ -1161,6 +1213,7 @@ export class GameEngine {
     this.activeVehicle = null;
     this.player.setPosition(clamped.x, clamped.z, v.body.heading);
     this.player.setVisible(true);
+    this.syncCarriedParcelVisual(this.civilianAssistance.isCarryingParcel());
     this.sound.playDoorLatch(false);
     this.emitHudSnapshot();
   }
@@ -1876,11 +1929,13 @@ export class GameEngine {
     evSnap.hasActiveStreetActivity = this.streetActivities.getActiveDriftZoneId() !== null;
     evSnap.actionJustPressed = eventActionPressed;
     this.streetRaces.setFrameEnvironment(updatedFootprints, this.timeWeather.rainAmount);
+    this.civilianAssistance.setFrameEnvironment(updatedFootprints, this.timeWeather.rainAmount);
     this.dynamicEvents.update(evSnap);
     this.roadIncidents.updateVisuals(dt, nightFactor, (sx, sy, sz, critical) => {
       this.markers.spawnSmokePuff(sx, sy, sz, critical);
     });
     this.streetRaces.updateVisuals(dt, nightFactor);
+    this.civilianAssistance.updateVisuals(dt, nightFactor);
 
     // Update Mission Progression & 3D World Markers
     this.updateMissionStep(dt, focusX, focusZ);
@@ -2138,6 +2193,16 @@ export class GameEngine {
         }
         continue;
       }
+      if (m.category === DynamicEventCategory.CivilianAssistance) {
+        const inst = this.dynamicEvents.getEventInstance(m.eventId);
+        if (inst) {
+          const assistBlips = this.civilianAssistance.getMinimapBlipsForEvent(inst);
+          for (let j = 0; j < assistBlips.length; j++) {
+            blips.push(assistBlips[j]);
+          }
+          continue;
+        }
+      }
       blips.push({
         x: m.x,
         z: m.z,
@@ -2174,6 +2239,9 @@ export class GameEngine {
         ? Math.hypot(this.activeVehicle.body.vx, this.activeVehicle.body.vz)
         : 0;
       const activeEvent = this.dynamicEvents.getActiveEvent();
+      const hasActiveMission =
+        this.missionProgress.stage !== 'idle' && this.missionProgress.stage !== 'completed';
+      const hasActiveStreetActivity = this.streetActivities.getActiveDriftZoneId() !== null;
       const incidentPrompt = this.roadIncidents.getContextualPrompt({
         activeEvent,
         playerX: px,
@@ -2188,11 +2256,20 @@ export class GameEngine {
         playerZ: pz,
         inVehicle: this.activeVehicle !== null,
         vehicleSpeedMs: playerSpeedMs,
-        hasActiveMission:
-          this.missionProgress.stage !== 'idle' && this.missionProgress.stage !== 'completed',
-        hasActiveStreetActivity: this.streetActivities.getActiveDriftZoneId() !== null,
+        hasActiveMission,
+        hasActiveStreetActivity,
       });
-      const eventPrompt = incidentPrompt ?? racePrompt;
+      const assistancePrompt = this.civilianAssistance.getContextualPrompt({
+        availableInstances: this.dynamicEvents.getAllInstances(),
+        activeEvent,
+        playerX: px,
+        playerZ: pz,
+        inVehicle: this.activeVehicle !== null,
+        vehicleSpeedMs: playerSpeedMs,
+        hasActiveMission,
+        hasActiveStreetActivity,
+      });
+      const eventPrompt = incidentPrompt ?? racePrompt ?? assistancePrompt;
       if (!this.activeVehicle && this.nearbyVehicle && eventPrompt) {
         interactionPrompt = `${eventPrompt} · [F] Enter ${this.nearbyVehicle.spec.name}`;
       } else if (eventPrompt) {
@@ -2257,8 +2334,12 @@ export class GameEngine {
       activeStreetActivity: this.streetActivities.getActiveHudSnapshot(
         this.saveData.streetActivityRecords,
       ),
-      activeDynamicEvent: this.streetRaces.enrichHudSummary(
-        this.dynamicEvents.getActiveHudSummary(),
+      activeDynamicEvent: this.civilianAssistance.enrichHudSummary(
+        this.streetRaces.enrichHudSummary(
+          this.dynamicEvents.getActiveHudSummary(),
+        ),
+        px,
+        pz,
       ),
       activeMissionId: this.missionProgress.missionId,
       gameOverSummary: this.gameOverSummary,
@@ -2304,8 +2385,15 @@ export class GameEngine {
     this.dynamicEvents.dispose();
     this.roadIncidents.dispose();
     this.streetRaces.dispose();
+    if (this.vehicleParcelParent && this.vehicleParcelMesh) {
+      this.vehicleParcelParent.remove(this.vehicleParcelMesh);
+    }
+    this.vehicleParcelParent = null;
+    this.vehicleParcelMesh = null;
+    this.civilianAssistance.dispose();
     disposeRoadIncidentSharedResources();
     disposeStreetRaceSharedResources();
+    disposeCivilianAssistanceSharedResources();
     for (const v of this.vehicles) v.rig.dispose();
     disposeSharedVehicleResources();
     this.postPipeline.dispose();

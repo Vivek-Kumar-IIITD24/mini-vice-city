@@ -129,6 +129,97 @@ export function GameHud({
             );
           }
 
+          const ca = ev.civilianAssistance;
+          if (ca) {
+            const styleMeta =
+              ca.style === 'rescue'
+                ? {
+                    border: 'border-emerald-400',
+                    headingColor: 'text-emerald-300',
+                    headingLabel: 'CIVILIAN RESCUE',
+                    badgeColor: 'text-emerald-200 border-emerald-500/40 bg-emerald-950/60',
+                  }
+                : ca.style === 'delivery'
+                  ? {
+                      border: 'border-teal-400',
+                      headingColor: 'text-teal-300',
+                      headingLabel: 'COURIER DELIVERY',
+                      badgeColor: 'text-teal-200 border-teal-500/40 bg-teal-950/60',
+                    }
+                  : {
+                      border: 'border-sky-400',
+                      headingColor: 'text-sky-300',
+                      headingLabel: 'CIVILIAN ESCORT',
+                      badgeColor: 'text-sky-200 border-sky-500/40 bg-sky-950/60',
+                    };
+
+            return (
+              <div
+                className={`border-l-[3px] ${styleMeta.border} px-3.5 py-2.5 min-w-[290px] max-w-[390px]`}
+                style={{ backgroundColor: 'rgba(9, 12, 22, 0.88)' }}
+                aria-label={`${styleMeta.headingLabel}: ${ev.name}`}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <span
+                    className={`font-display text-[10px] font-bold uppercase tracking-[0.16em] truncate ${styleMeta.headingColor}`}
+                  >
+                    {styleMeta.headingLabel} · {ev.name}
+                  </span>
+                  {ev.remainingSec !== null && (
+                    <span
+                      className={`shrink-0 text-[11px] font-semibold tabular-nums ${
+                        ev.remainingSec < 25 ? 'text-rose-400' : 'text-stone-200'
+                      }`}
+                    >
+                      {ev.remainingSec}s
+                    </span>
+                  )}
+                </div>
+
+                <div className="mt-1.5 flex items-center justify-between gap-2.5 text-[11px] font-display font-bold uppercase tracking-[0.08em] tabular-nums">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <span className="text-stone-100 truncate">{ca.destinationLabel}</span>
+                    <span className="shrink-0 text-stone-300">· {ca.distanceToTargetM}m</span>
+                  </div>
+                  {ca.style === 'delivery' && (
+                    <span
+                      className={`shrink-0 whitespace-nowrap px-1.5 py-0.5 border text-[10px] ${styleMeta.badgeColor}`}
+                    >
+                      {ca.packageCollected ? 'PARCEL CARRIED' : 'COLLECT PARCEL'}
+                    </span>
+                  )}
+                  {ca.style === 'escort' && (
+                    <span className="shrink-0 whitespace-nowrap text-sky-200">
+                      {ca.distanceToPartnerM !== null ? `${ca.distanceToPartnerM}m · ` : ''}
+                      {ca.escortWaypointTotal > 0
+                        ? `WP ${Math.min(ca.escortWaypointIndex + 1, ca.escortWaypointTotal)}/${ca.escortWaypointTotal}`
+                        : 'ESCORT'}
+                    </span>
+                  )}
+                  {ca.style === 'rescue' && ca.distanceToPartnerM !== null && (
+                    <span className="shrink-0 whitespace-nowrap text-emerald-200">
+                      NPC {ca.distanceToPartnerM}m
+                    </span>
+                  )}
+                </div>
+
+                {ca.graceRemainingSec !== null && (
+                  <div className="mt-1.5 px-2 py-1 border border-rose-500/60 bg-rose-950/60 text-[10px] font-display font-bold uppercase tracking-[0.12em] text-rose-300 tabular-nums">
+                    {ca.style === 'escort' && ca.maxPartnerDistanceM !== null
+                      ? `STAY WITHIN ${ca.maxPartnerDistanceM}M · ${ca.graceRemainingSec}s`
+                      : `RETURN TO CIVILIAN · ${ca.graceRemainingSec}s`}
+                  </div>
+                )}
+
+                {ev.objectiveText && (
+                  <p className="mt-1 text-[11px] text-stone-200 leading-snug">
+                    {ev.objectiveText}
+                  </p>
+                )}
+              </div>
+            );
+          }
+
           return (
             <div
               className="border-l-[3px] border-orange-500 px-3.5 py-2"

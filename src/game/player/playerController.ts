@@ -20,6 +20,7 @@ import {
   clampWorldPlayablePosition,
   evaluateWorldGroundY,
 } from '../world/worldCollision';
+import { createExpressParcelGroup } from '../events/civilianAssistanceVisuals';
 
 export type PlayerLocomotionState = 'idle' | 'walk' | 'sprint' | 'jump';
 
@@ -49,11 +50,35 @@ export class PlayerController {
   private coyoteTimer = 0;
   private jumpBufferTimer = 0;
   private readonly anim: PlayerAnimatorState = createInitialPlayerAnimatorState();
+  private readonly contactShadowMap: THREE.Texture;
+  private carriedParcelMesh: THREE.Group | null = null;
+  private carryingParcel = false;
 
   constructor(contactShadowMap: THREE.Texture) {
+    this.contactShadowMap = contactShadowMap;
     this.rig = createPlayerCharacterRig(contactShadowMap);
     this.root = this.rig.root;
     applyPlayerPoseToRig(this.rig, this.anim);
+  }
+
+  public setCarryingParcel(carrying: boolean): void {
+    if (this.carryingParcel === carrying) return;
+    this.carryingParcel = carrying;
+    if (carrying) {
+      if (!this.carriedParcelMesh) {
+        this.carriedParcelMesh = createExpressParcelGroup(this.contactShadowMap, 0.92);
+        // Mounted cleanly as an express courier pack behind/across the jacket upper torso
+        this.carriedParcelMesh.position.set(0, 0.24, 0.19);
+        this.rig.spinePivot.add(this.carriedParcelMesh);
+      }
+      this.carriedParcelMesh.visible = true;
+    } else if (this.carriedParcelMesh) {
+      this.carriedParcelMesh.visible = false;
+    }
+  }
+
+  public isCarryingParcel(): boolean {
+    return this.carryingParcel;
   }
 
   public setPosition(x: number, z: number, heading?: number): void {
@@ -303,6 +328,10 @@ export class PlayerController {
   }
 
   public dispose(): void {
+    if (this.carriedParcelMesh) {
+      this.rig.spinePivot.remove(this.carriedParcelMesh);
+      this.carriedParcelMesh = null;
+    }
     this.rig.dispose();
   }
 }

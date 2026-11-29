@@ -18,6 +18,7 @@ import {
   DynamicEventWorldSnapshot,
 } from './eventTypes';
 import { doesPointOverlapStreetRace } from './streetRaceData';
+import { doesCivilianAssistanceOverlapPoint } from './civilianAssistanceData';
 import {
   RoadIncidentSceneLayout,
   buildRoadIncidentSceneLayout,
@@ -84,14 +85,26 @@ export class RoadIncidentSystem {
         for (let i = 0; i < occupiedInstances.length; i++) {
           const other = occupiedInstances[i];
           if (
-            other.definition.category !== DynamicEventCategory.StreetRace ||
-            (other.state !== DynamicEventState.Available &&
-              other.state !== DynamicEventState.Active)
+            other.state !== DynamicEventState.Available &&
+            other.state !== DynamicEventState.Active
           ) {
             continue;
           }
-          if (doesPointOverlapStreetRace(other.definition, def.position.x, def.position.z, 28)) {
-            return false;
+          if (other.definition.category === DynamicEventCategory.StreetRace) {
+            if (doesPointOverlapStreetRace(other.definition, def.position.x, def.position.z, 28)) {
+              return false;
+            }
+          } else if (other.definition.category === DynamicEventCategory.CivilianAssistance) {
+            if (
+              doesCivilianAssistanceOverlapPoint(
+                other.definition,
+                def.position.x,
+                def.position.z,
+                24,
+              )
+            ) {
+              return false;
+            }
           }
         }
         return true;

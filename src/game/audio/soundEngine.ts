@@ -583,7 +583,11 @@ export class SoundEngine {
       | 'race_go'
       | 'race_checkpoint'
       | 'race_win'
-      | 'race_loss',
+      | 'race_loss'
+      | 'assistance_accept'
+      | 'assistance_pickup'
+      | 'assistance_deliver'
+      | 'assistance_escort_start',
   ): void {
     if (!this.ctx || !this.sfxGain || this.suspended) return;
     if (cue === 'event_complete') {
@@ -596,6 +600,67 @@ export class SoundEngine {
     }
 
     const now = this.ctx.currentTime;
+
+    if (cue === 'assistance_accept' || cue === 'assistance_escort_start') {
+      const notes =
+        cue === 'assistance_escort_start' ? [440.0, 587.33, 739.99] : [523.25, 659.25, 783.99];
+      notes.forEach((freq, idx) => {
+        if (!this.ctx || !this.sfxGain) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        const t = now + idx * 0.05;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.095, t + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
+        osc.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.24);
+      });
+      return;
+    }
+
+    if (cue === 'assistance_pickup') {
+      const notes = [659.25, 880.0];
+      notes.forEach((freq, idx) => {
+        if (!this.ctx || !this.sfxGain) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        const t = now + idx * 0.045;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.1, t + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.18);
+        osc.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.2);
+      });
+      return;
+    }
+
+    if (cue === 'assistance_deliver') {
+      const notes = [587.33, 783.99, 987.77, 1174.66];
+      notes.forEach((freq, idx) => {
+        if (!this.ctx || !this.sfxGain) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = idx === notes.length - 1 ? 'sine' : 'triangle';
+        const t = now + idx * 0.052;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.11, t + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+        osc.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.3);
+      });
+      return;
+    }
 
     if (cue === 'race_countdown') {
       const osc = this.ctx.createOscillator();

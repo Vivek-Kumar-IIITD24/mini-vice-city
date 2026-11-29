@@ -173,6 +173,17 @@ export class StreetRaceSystem {
             ) {
               return false;
             }
+          } else if (other.definition.category === DynamicEventCategory.CivilianAssistance) {
+            if (
+              doesPointOverlapStreetRace(
+                def,
+                other.definition.position.x,
+                other.definition.position.z,
+                28,
+              )
+            ) {
+              return false;
+            }
           }
         }
         return true;

@@ -1,0 +1,949 @@
+# MINI VICE CITY — PHASE 2G-3D
+## Dynamic World Events: Civilian Assistance, Rescue, Delivery & Escort
+
+You are continuing development of the existing MINI VICE CITY project.
+
+Your task is to IMPLEMENT this phase directly inside the existing project using Google AI Studio Build mode.
+
+**Do not respond with code snippets or instructions for me to implement. Inspect, modify, test, and build the actual project files.**
+
+Phase 2G-3A implemented the Dynamic World Event framework.
+Phase 2G-3B implemented Road Incidents.
+Phase 2G-3C implemented Street-Racing Encounters.
+
+Now implement:
+
+`DynamicEventCategory.CivilianAssistance`
+
+The objective is to create believable civilian encounters that make the city feel inhabited and give the player optional activities beyond racing, collecting, and driving.
+
+This must be real playable gameplay with NPCs, objectives, movement, interaction, rewards, and cleanup.
+
+---
+
+# 1. Inspect the current project first
+
+Before editing anything, inspect the actual current implementation on `main`.
+
+Read:
+
+### Dynamic Event Framework
+- `src/game/events/eventTypes.ts`
+- `src/game/events/eventLifecycle.ts`
+- `src/game/events/eventPersistence.ts`
+- `src/game/events/spawnDirector.ts`
+- `src/game/events/dynamicEventManager.ts`
+
+### Existing Dynamic Events
+- `src/game/events/roadIncidentData.ts`
+- `src/game/events/roadIncidentSystem.ts`
+- `src/game/events/roadIncidentVisuals.ts`
+- `src/game/events/streetRaceData.ts`
+- `src/game/events/streetRaceSystem.ts`
+- `src/game/events/streetRaceVisuals.ts`
+
+### Pedestrian and Character Systems
+- `src/game/pedestrians/pedestrianSystem.ts`
+- `src/game/pedestrians/pedestrianModel.ts`
+- `src/game/pedestrians/pedestrianAnimator.ts`
+- `src/game/pedestrians/pedestrianGeometry.ts`
+- `src/game/player/playerController.ts`
+
+### Game Integration
+- `src/game/core/gameEngine.ts`
+- `src/game/core/input.ts`
+- `src/game/core/math.ts`
+- `src/game/types.ts`
+- `src/game/world/cityData.ts`
+- `src/game/world/worldCollision.ts`
+- `src/game/vehicles/vehiclePhysics.ts`
+- `src/game/vehicles/vehicleModels.ts`
+- `src/game/traffic/trafficSystem.ts`
+- `src/ui/GameHud.tsx`
+- `src/ui/Minimap.tsx`
+- `src/App.tsx`
+
+Understand:
+
+1. How event definitions are registered.
+2. How category handlers receive world snapshots.
+3. How `canActivate` works.
+4. How `onMakeAvailable`, `onActivate`, `onUpdateActive`, and `onCleanup` work.
+5. How event rewards are issued through `DynamicEventActionContext`.
+6. How HUD and minimap projections are currently rendered.
+7. How Key E is consumed for dynamic-event interactions.
+8. How Key F handles vehicle entry/exit.
+9. How civilian vehicle footprints are included in `collectVehicleFootprints()`.
+10. How pedestrian rigs and their animation states are constructed and disposed.
+11. How scene objects and shared materials are managed.
+
+**Important:** Do not manipulate private actor arrays inside `PedestrianSystem`. Create a dedicated civilian-assistance module using the existing pedestrian model and animation APIs where appropriate.
+
+Do not create a second event manager or independent game loop.
+
+---
+
+# 2. Three civilian-assistance encounter types
+
+Implement all three types already represented in `CivilianAssistanceCategoryConfig`:
+
+- `rescue`
+- `delivery`
+- `escort`
+
+Each must offer a genuinely different gameplay loop.
+
+## A. RESCUE — Help a stranded civilian
+
+Scenario:
+
+A civilian needs help getting to a safe location.
+
+Gameplay:
+
+1. The event becomes available at a valid sidewalk or roadside location.
+2. A civilian NPC is visible in the world.
+3. The player discovers the request through the minimap and a contextual prompt.
+4. The player approaches the civilian on foot.
+5. The player presses E to accept the rescue request.
+6. A destination/safe-zone marker appears.
+7. The civilian follows the player along a safe route toward the destination.
+8. The player must stay reasonably close to the civilian.
+9. The civilian reaches the safe zone.
+10. The rescue completes and pays the configured reward.
+
+### Rescue behavior
+
+The NPC must:
+
+- Use an existing pedestrian character rig and animation.
+- Have a clearly distinguishable clothing/color variation.
+- Begin at a valid sidewalk or accessible roadside position.
+- Follow the player's movement without teleporting.
+- Move at a believable walking speed.
+- Turn smoothly toward the next position.
+- Avoid buildings, static obstacles, vehicles, and inaccessible world areas.
+- Use actual collision checks.
+- Reach the correct destination.
+- Be removed or returned to an appropriate idle state after cleanup.
+
+The player should be required to accompany the civilian.
+
+Possible rules:
+
+- Keep within a configurable follow radius.
+- Allow short temporary separation.
+- Fail only after sustained abandonment.
+- Do not fail because of a single sharp turn or brief obstruction.
+- Do not allow the player to complete the event by reaching the destination without the NPC.
+
+Use a route with valid sidewalk/walkable waypoints when direct following would be unsafe.
+
+## B. DELIVERY — Collect and deliver a civilian package
+
+Scenario:
+
+A local resident or courier needs a parcel delivered to another location in the district.
+
+Gameplay:
+
+1. A courier NPC appears at a pickup location.
+2. The player approaches and presses E to accept the delivery.
+3. A parcel is visibly collected or otherwise clearly represented as carried.
+4. A destination marker appears.
+5. The player travels to the destination.
+6. The player interacts at the delivery location.
+7. The parcel is delivered.
+8. The event completes and rewards the player.
+
+### Delivery behavior
+
+Implement:
+
+- A visible package at the pickup point.
+- A pickup interaction.
+- A clear delivery objective.
+- A destination marker.
+- A visible delivery/drop-off point.
+- A final delivery interaction.
+- Completion and reward notification.
+
+The package should be represented meaningfully after collection.
+
+Inspect the player and vehicle rig hierarchy before deciding how to attach a parcel.
+
+Where practical, show a small parcel attached to the player while on foot and a suitable cargo/passenger-area representation when driving.
+
+If safe attachment to both character and vehicle rigs is not possible without invasive changes, use a persistent HUD carry indicator plus a clearly visible pickup and drop-off prop. Do not pretend a package is visually carried when it is not.
+
+The player must not receive the reward merely for accepting a delivery.
+
+The package must not be collected twice, delivered twice, or duplicated after event cleanup.
+
+Support delivery while walking or driving where appropriate, with the final interaction requiring a stopped vehicle or a nearby on-foot player.
+
+## C. ESCORT — Accompany a civilian motorist
+
+Scenario:
+
+A civilian driver needs help reaching a destination safely.
+
+Gameplay:
+
+1. A civilian vehicle is staged at a safe roadside location.
+2. The player discovers the escort request.
+3. The player approaches in their own vehicle and presses E.
+4. The civilian vehicle begins travelling along a predefined route.
+5. The player follows or accompanies it.
+6. The player must remain within a configurable distance for most of the journey.
+7. The civilian vehicle reaches its destination.
+8. The event completes and pays the reward.
+
+### Escort vehicle behavior
+
+Use actual vehicle models and existing vehicle physics.
+
+Inspect:
+
+- `CIVILIAN_SEDAN_SPEC` in `cityData.ts`.
+- `createVehicleMesh()` in `vehicleModels.ts`.
+- `createInitialVehicleState()`.
+- `stepVehiclePhysics()`.
+
+The escort vehicle should:
+
+- Be a real Three.js vehicle rig.
+- Move using the existing vehicle physics infrastructure where practical.
+- Follow a deterministic sequence of valid road waypoints.
+- Accelerate smoothly.
+- Turn smoothly.
+- Brake for corners.
+- Remain inside playable road boundaries.
+- Avoid buildings and static world obstacles.
+- Have correctly updated heading and wheel animation.
+- Never teleport between route points.
+- Stop and clean up safely when the event ends.
+
+The player should travel nearby in their own vehicle.
+
+### Escort distance rules
+
+Use configurable values appropriate to the actual route.
+
+For example:
+
+- Maximum acceptable distance: approximately 30–40 metres.
+- Minimum safe following distance: avoid collisions with the escort vehicle.
+- Brief separation should be tolerated.
+- Sustained loss of contact should reduce progress or eventually fail the event.
+- The civilian vehicle should not teleport to catch up with the player.
+- The player should not be allowed to finish just by reaching the destination while the civilian vehicle remains behind.
+
+Track how much of the escort route was successfully accompanied.
+
+Only award full completion when the civilian vehicle reaches the destination and the player's escort performance satisfies the event's requirements.
+
+Do not implement police behavior changes as part of this escort mission.
+
+---
+
+# 3. Five-district coverage
+
+Use the actual district enum values:
+
+| Internal ID | Display name |
+|---|---|
+| `DistrictId.Downtown` | Downtown Vice |
+| `DistrictId.OceanDrive` | Ocean Drive |
+| `DistrictId.Residential` | Coral Heights |
+| `DistrictId.Harbour` | Vice Industrial Harbour |
+| `DistrictId.Entertainment` | Neon Mile |
+
+Implement 15 deterministic event definitions:
+
+- Three events in Ocean Drive.
+- Three events in Downtown Vice.
+- Three events in Coral Heights.
+- Three events in Vice Industrial Harbour.
+- Three events in Neon Mile.
+
+Each district should have one event for each of the three assistance styles.
+
+Use meaningful names and descriptions, not generic labels such as "Mission 1".
+
+Suggested IDs:
+
+- `civilian_rescue_ocean`
+- `civilian_delivery_ocean`
+- `civilian_escort_ocean`
+
+Follow the same naming pattern for all five districts.
+
+### Location validation
+
+Do not invent arbitrary map coordinates.
+
+Inspect:
+
+- `ROAD_COORDS`
+- `ROAD_WIDTH`
+- `SIDEWALK_WIDTH`
+- `generateCityLayout()`
+- Existing pedestrian sidewalk loops.
+- `getDistrictAt()`
+- `clampWorldPlayablePosition()`
+- `WorldCollisionRegistry`
+
+Choose valid locations that are actually accessible.
+
+Requirements:
+
+- Rescue NPCs should begin on safe, walkable sidewalk or roadside locations.
+- Delivery pickup/drop-off points must be reachable.
+- Escort routes must follow real paved streets.
+- Route waypoints must remain in the intended district unless explicitly configured otherwise.
+- Avoid ocean, beaches, buildings, seawalls, inaccessible terrain, and unsafe collision areas.
+- Avoid placing assistance encounters on top of Vice Tokens, Speed Traps, Drift Zones, active road incidents, or street-racing start/checkpoint areas.
+- Keep encounters away from the starter vehicle spawn locations.
+
+Build deterministic route validation tests.
+
+---
+
+# 4. Dedicated CivilianAssistanceSystem
+
+Create a dedicated modular implementation under:
+
+`src/game/events/`
+
+Suggested structure:
+
+- `civilianAssistanceData.ts`
+- `civilianAssistanceSystem.ts`
+- `civilianAssistanceVisuals.ts`
+
+Follow the actual project conventions.
+
+Separate:
+
+1. Event definitions.
+2. NPC and civilian vehicle creation.
+3. Rescue follow behavior.
+4. Delivery parcel handling.
+5. Escort vehicle route following.
+6. Interaction and progression.
+7. Objective and minimap projections.
+8. Cleanup and resource management.
+
+Use the existing `DynamicEventManager` as the central lifecycle owner.
+
+Register:
+
+- `DynamicEventCategory.CivilianAssistance`
+- `CivilianAssistanceCategoryConfig`
+- `DynamicEventDefinition`
+- A category-level or per-event `DynamicEventHandler`
+
+Do not introduce a second lifecycle manager.
+
+### Configuration extensions
+
+Inspect the existing `CivilianAssistanceCategoryConfig` first.
+
+It currently represents:
+
+- `assistanceStyle`
+- `destination`
+
+If more configuration is required, extend the typed interface in a minimal, backward-compatible way.
+
+Possible optional configuration:
+
+- Interaction distance.
+- Safe-route waypoints.
+- Escort vehicle waypoints.
+- Maximum follow distance.
+- Maximum escort distance.
+- Abandonment grace period.
+- Whether the interaction must happen on foot.
+- Whether the objective requires a vehicle.
+
+Do not add speculative fields that are never used.
+
+---
+
+# 5. NPC visuals and character animation
+
+Use existing pedestrian assets.
+
+The preferred approach is to reuse:
+
+- `createPedestrianSharedResources()`
+- `createPedestrianRig()`
+- `createInitialPedestrianAnimatorState()`
+- `stepPedestrianAnimation()`
+- `applyPedestrianPoseToRig()`
+
+Inspect the actual function signatures before using them.
+
+### NPC appearance
+
+Civilian assistance NPCs should be visually recognizable.
+
+Use deterministic variation in:
+
+- Clothing archetype.
+- Top and bottom colors where supported.
+- Hair/appearance archetype.
+- Position and heading.
+- Accessories.
+
+Avoid making every event NPC look identical.
+
+### NPC behavior
+
+Support at least:
+
+- Natural idle animation.
+- Walking animation.
+- Smooth turning.
+- Following or leading the player according to the assistance style.
+- Reaching and stopping at destinations.
+
+For an NPC walking along a route:
+
+- Use delta time.
+- Use actual ground-height evaluation.
+- Use static world collision.
+- Avoid pedestrians walking through buildings.
+- Avoid sudden teleportation.
+- Prevent the NPC from oscillating around waypoints.
+- Prevent the NPC from becoming permanently stuck.
+
+Do not change the existing general pedestrian behavior unnecessarily.
+
+Do not replace or simplify the current pedestrian model.
+
+---
+
+# 6. Interaction behavior
+
+Reuse the existing Key E dynamic-event action pathway.
+
+Inspect `DynamicEventWorldSnapshot.actionJustPressed` and the existing `canActivate()` implementation used by StreetRaceSystem.
+
+### Discovery and acceptance
+
+A civilian encounter should become available without automatically starting its objective.
+
+The player must actively interact with the NPC or vehicle.
+
+For example:
+
+- `PRESS E — HELP CIVILIAN`
+- `PRESS E — ACCEPT DELIVERY`
+- `PRESS E — ESCORT MOTORIST`
+
+Validate:
+
+- Correct interaction distance.
+- Appropriate on-foot or vehicle condition.
+- Line of sight where applicable.
+- No interaction through buildings or walls.
+- No interaction when the event is inactive, expired, completed, or failed.
+- No repeated activation.
+- No accidental acceptance when merely driving past.
+
+For delivery, distinguish pickup interaction from final drop-off interaction.
+
+For rescue, distinguish initial acceptance from safe-destination completion.
+
+For escort, distinguish accepting the request from reaching the civilian vehicle's final destination.
+
+### Input separation
+
+Preserve:
+
+- E: Dynamic event interaction.
+- F: Vehicle enter/exit.
+- Escape/P: Pause.
+- Existing movement controls.
+- Existing camera controls.
+- Existing Street Race acceptance behavior.
+- Existing Road Incident interaction behavior.
+
+Do not introduce conflicting keys or consume the same input twice in one frame.
+
+---
+
+# 7. HUD and objective feedback
+
+Extend the existing event HUD system.
+
+Use the existing:
+
+- `DynamicEventHudSummary`
+- `DynamicEventActionContext`
+- `getActiveHudSummary()`
+- Existing notification system.
+- Existing `ActiveDynamicEventHud` integration.
+
+Add a small typed civilian-assistance metadata projection only if needed.
+
+### Rescue HUD
+
+Show:
+
+- Civilian rescue title.
+- Safe destination objective.
+- Civilian distance or follow status where useful.
+- Completion progress.
+- Remaining time where appropriate.
+
+Example:
+
+`CIVILIAN RESCUE`
+`Guide the resident to the safe point`
+`CIVILIAN DISTANCE: 6m`
+
+### Delivery HUD
+
+Show:
+
+- Delivery title.
+- Package status.
+- Destination context.
+- Pickup/delivery objective.
+- Completion progress.
+
+Example:
+
+`COURIER DELIVERY`
+`PACKAGE: COLLECTED`
+`Deliver parcel to the marked location`
+
+### Escort HUD
+
+Show:
+
+- Escort event name.
+- Escort vehicle status.
+- Route progress.
+- Distance to civilian vehicle.
+- Accompaniment status.
+
+Example:
+
+`MOTORIST ESCORT`
+`ROUTE: 3 / 5`
+`DISTANCE TO MOTORIST: 18m`
+
+Keep the interface compact and readable.
+
+Do not overlap:
+
+- Mission objective strip.
+- Road Incident objective strip.
+- Street Race HUD.
+- Minimap.
+- Speedometer.
+- Money and health displays.
+- Contextual prompts.
+
+Ensure only the relevant active event objective is displayed.
+
+---
+
+# 8. Minimap markers
+
+Use the existing dynamic-event marker projection.
+
+Civilian-assistance markers should be visually distinct from:
+
+- Missions.
+- Vice Tokens.
+- Road Incidents.
+- Street Races.
+- Speed Traps.
+- Drift Zones.
+
+Use the existing `DynamicEventCategory.CivilianAssistance` marker color, or a suitable visual identity that fits the minimap.
+
+Requirements:
+
+- Available encounters show an appropriate marker.
+- Rescue shows the civilian/start location and then the safe destination.
+- Delivery shows pickup and then drop-off location.
+- Escort shows the civilian vehicle and route destination.
+- The next relevant objective is visually emphasized.
+- Completed or invalid markers disappear.
+- Markers remain clamped to the minimap perimeter.
+- No duplicate markers.
+- Existing marker types remain unchanged.
+
+Use marker roles or additional typed fields only when necessary.
+
+---
+
+# 9. Audio integration
+
+Use the current `SoundEngine` and Dynamic Event audio bridge.
+
+Add appropriate procedural cues for:
+
+- Civilian request discovered.
+- Assistance accepted.
+- Package collected.
+- Delivery completed.
+- Escort started.
+- Rescue progress.
+- Civilian safely delivered.
+- Assistance completed.
+- Event failed.
+
+Use suitable restrained audio.
+
+Requirements:
+
+- Respect mute and SFX volume.
+- Respect pause/suspension.
+- No excessive repetitive sound.
+- No external copyrighted audio assets.
+- No leaked Web Audio nodes or timers.
+- Use the current sound engine lifecycle.
+
+Add typed audio cues only where required.
+
+---
+
+# 10. Traffic, collision, and world integration
+
+The escort vehicle must participate in the existing vehicle footprint system.
+
+Inspect:
+
+`GameEngine.collectVehicleFootprints()`
+
+Reuse:
+
+- `ExternalVehicleFootprint`
+- `WorldCollisionRegistry`
+- Existing collision masks.
+- `getVehicleCollisionExtents()`
+- `stepVehiclePhysics()`
+
+Requirements:
+
+- Escort vehicle footprint must be accurate.
+- Player and other vehicles must collide appropriately with the escort vehicle.
+- AI traffic should avoid or queue around it where appropriate.
+- Pedestrians should continue responding correctly.
+- Static buildings and world obstacles must remain solid.
+- Cleanup removes temporary footprints immediately.
+- Normal traffic resumes after the event.
+- No stale collision references remain.
+
+Do not modify the general traffic simulation unless a small, necessary compatibility change is required.
+
+Do not disable traffic during assistance events.
+
+Do not expose private arrays from other systems.
+
+For NPC pedestrians, use actual collision-aware movement and avoid the player vehicle footprints.
+
+---
+
+# 11. Spawn rules, balancing, and rewards
+
+Use the existing spawn director and event manager.
+
+Suggested initial balancing:
+
+| Parameter | Suggested range |
+|---|---:|
+| Available duration | 70–90 sec |
+| Active duration | 120–180 sec |
+| Cooldown | 240–360 sec |
+| NPC interaction distance | 3–4.5 m |
+| Rescue follow distance | 10–14 m |
+| Escort vehicle distance | 30–40 m |
+| Delivery route duration | 60–120 sec |
+
+Tune values against real route lengths and movement speeds.
+
+Suggested reward targets:
+
+| Encounter | Base reward |
+|---|---:|
+| Rescue | $250 |
+| Delivery | $200 |
+| Escort | $300 |
+
+Optional completion bonuses may be added for timely completion or successful accompaniment, but keep them balanced.
+
+Use `ctx.complete(bonusMoney)`.
+
+Never grant money directly from the civilian system.
+
+The existing DynamicEventManager remains responsible for reward deduplication, persistence, and completion.
+
+### Spawn conditions
+
+Civilian encounters must not spawn:
+
+- During menus.
+- During pause.
+- During loading or game over.
+- During incompatible story missions.
+- During active street racing.
+- During conflicting road incidents.
+- On top of other active assistance events.
+- Too close to the player.
+- In inaccessible or obstructed locations.
+
+Respect event cooldowns and active/available caps.
+
+Use deterministic location and NPC selection.
+
+---
+
+# 12. Save-system compatibility
+
+Reuse the existing `SaveData.dynamicEvents` persistence structure.
+
+Do not introduce a new save key.
+
+Requirements:
+
+- Completed civilian events remain recorded.
+- Repeatable encounter cooldowns survive save/load.
+- Rewards cannot be issued again after reload.
+- Do not serialize Three.js objects, NPC rigs, vehicle rigs, geometry, materials, callbacks, or active movement state.
+- Unfinished encounters must cleanly reset or cancel during reload and continue.
+- Existing road incident and street race history remains intact.
+- Older saves still load.
+
+Persist best delivery/rescue/escort times only if this can be done with a safe additive migration. It is optional.
+
+Do not destabilize save compatibility.
+
+---
+
+# 13. Performance and cleanup
+
+This is an open-world 3D game.
+
+Requirements:
+
+- Reuse pedestrian geometry and material pools.
+- Reuse vehicle model infrastructure.
+- Do not create materials every frame.
+- Avoid uncontrolled per-frame allocations.
+- Avoid full-world scans every update.
+- Use delta time for all movement and animations.
+- Keep event NPC and vehicle counts small.
+- Limit simultaneous assistance events.
+- Do not create independent timers or game loops.
+- Dispose of per-event objects correctly.
+- Preserve shared resources while other events still use them.
+- Clear temporary scene objects, collision footprints, markers, and HUD metadata on every exit path.
+
+Cleanup must happen when an event:
+
+- Completes.
+- Fails.
+- Expires.
+- Is cancelled.
+- Is abandoned.
+- Is reset by a new game.
+- Is cancelled by a mission.
+- Is disposed during engine shutdown.
+
+Pause must freeze all event movement, objective timers, and progress.
+
+Resume must continue from the correct state.
+
+---
+
+# 14. Automated tests
+
+Add meaningful deterministic tests using the existing test framework.
+
+### Event definitions and locations
+
+- Exactly 15 definitions, three per district.
+- Each district has rescue, delivery, and escort.
+- Correct district IDs.
+- Valid destination positions.
+- Valid route waypoints.
+- Finite coordinates.
+- Valid interaction radii.
+- No duplicate event IDs.
+- No invalid rewards or timing.
+- Routes and NPC positions avoid invalid world geometry.
+- No overlap with incompatible existing event locations.
+
+### Rescue behavior
+
+- NPC spawns at the correct location.
+- Rescue is not accepted automatically.
+- Correct E interaction starts rescue.
+- NPC follows the player or configured safe path.
+- NPC does not teleport.
+- NPC movement is collision-aware.
+- Player distance is tracked.
+- Separation grace period works.
+- NPC reaches destination before completion.
+- Failure does not issue a reward.
+- Completion pays exactly once.
+
+### Delivery behavior
+
+- Courier NPC appears.
+- Package exists at pickup.
+- Pickup requires a valid interaction.
+- Package cannot be picked up twice.
+- Destination changes after pickup.
+- Delivery requires reaching the correct drop-off.
+- Out-of-range delivery is rejected.
+- Reward is issued once.
+- Cleanup removes parcel objects and markers.
+
+### Escort behavior
+
+- Civilian vehicle spawns at the correct location.
+- Vehicle route is valid.
+- Escort vehicle follows waypoints.
+- Movement is delta-time driven.
+- Vehicle coordinates and heading remain finite.
+- Player distance is tracked accurately.
+- Temporary separation is tolerated.
+- Abandonment behaves correctly.
+- Vehicle reaches destination before completion.
+- Failure issues no reward.
+- Vehicle footprint is removed during cleanup.
+
+### HUD and minimap
+
+- Correct encounter title and objective.
+- Correct stage/progress.
+- Correct contextual interaction prompt.
+- Marker changes when objective changes.
+- Markers disappear after cleanup.
+- Existing Road Incident and Street Race HUD data remains correct.
+- No duplicate notifications or interactions.
+
+### Persistence and lifecycle
+
+- Legacy save compatibility.
+- Completion history preserved.
+- Cooldowns preserved.
+- Reward cannot be duplicated.
+- Pause freezes all assistance progress.
+- Mission transitions cancel active encounters.
+- New game resets appropriate temporary state.
+- Engine disposal removes all event NPCs, vehicles, and objects.
+
+Do not weaken or remove any existing tests.
+
+---
+
+# 15. Browser gameplay verification
+
+Use the existing development server and Playwright/headless Chromium tooling when available.
+
+Test:
+
+1. Title screen loads normally.
+2. Free Roam starts normally.
+3. Civilian encounter markers appear.
+4. Rescue, delivery, and escort encounters can be discovered.
+5. The three interaction prompts are correct.
+6. Driving past an event does not automatically accept it.
+7. Rescue acceptance works on foot.
+8. Civilian walking animation and following work.
+9. Rescue destination is reached correctly.
+10. Delivery pickup works.
+11. Delivery destination and package status update.
+12. Delivery completion rewards the player once.
+13. Escort vehicle moves correctly along the route.
+14. The player can maintain escort distance.
+15. Escort route completion works.
+16. Leaving an encounter triggers the correct failure/abandonment behavior.
+17. HUD and minimap update at every stage.
+18. Pause/resume freezes and resumes the encounters.
+19. Existing road incidents remain functional.
+20. Existing street races remain functional.
+21. Normal traffic, pedestrians, vehicle controls, and collision continue working.
+22. Save/load does not duplicate rewards or NPCs.
+23. No browser console/page errors occur.
+
+Verify all three event styles visually.
+
+Where practical, test multiple districts and both daytime and nighttime conditions.
+
+Test the UI at appropriate desktop sizes.
+
+If interactive browser testing is unavailable, clearly state the limitation. Do not claim gameplay verification based only on HTTP 200, unit tests, or a successful production build.
+
+---
+
+# 16. Strict boundaries
+
+Do not implement:
+
+- Police encounter behaviors.
+- New police pursuits.
+- New story missions.
+- New districts.
+- New player vehicles.
+- Online multiplayer.
+- New garage or economy systems.
+- New unrelated pedestrian simulation.
+- Unrelated vehicle physics modifications.
+- New save keys.
+- Placeholder encounters that have no working objectives.
+- Fake NPC movement or teleportation.
+
+Preserve all completed phases:
+
+- 2D — District architecture.
+- 2E — World detail and collisions.
+- 2F — Vehicle condition and upgrades.
+- 2G-1 — Vice Tokens.
+- 2G-2 — Speed Traps and Drift Zones.
+- 2G-3A — Dynamic Event Framework.
+- 2G-3B — Road Incidents.
+- 2G-3C — Street Racing.
+
+Do not rewrite previously working systems.
+
+---
+
+# 17. Final completion report
+
+When finished, provide:
+
+1. Civilian-assistance architecture.
+2. Number of event definitions and district distribution.
+3. How rescue works.
+4. How delivery works.
+5. How escort works.
+6. NPC models and animation reuse.
+7. Escort vehicle physics and traffic integration.
+8. Interaction rules and controls.
+9. HUD and minimap changes.
+10. Audio changes.
+11. Reward and cooldown balancing.
+12. Save compatibility.
+13. Files created.
+14. Existing files modified.
+15. Exact automated test results.
+16. TypeScript/lint results.
+17. Production build results.
+18. Browser/gameplay QA performed.
+19. Known limitations or remaining bugs.
+
+**Completion criteria:** Phase 2G-3D is complete only when the player can discover, accept, and successfully complete all three types of civilian encounters across the five districts, with believable NPCs, valid routes, functioning objectives, fair rewards, correct cleanup, and no regressions.
+
+Implement Phase 2G-3D only. Do not start Phase 2G-3E or dynamic police encounters yet.

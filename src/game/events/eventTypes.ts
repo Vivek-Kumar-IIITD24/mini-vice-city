@@ -48,7 +48,11 @@ export type DynamicEventAudioCue =
   | 'race_go'
   | 'race_checkpoint'
   | 'race_win'
-  | 'race_loss';
+  | 'race_loss'
+  | 'assistance_accept'
+  | 'assistance_pickup'
+  | 'assistance_deliver'
+  | 'assistance_escort_start';
 
 export interface DynamicEventRewardConfig {
   readonly money: number;
@@ -103,10 +107,23 @@ export interface StreetRaceCategoryConfig {
   readonly entryFee?: number;
 }
 
+export type CivilianAssistanceStyle = 'escort' | 'delivery' | 'rescue';
+
 export interface CivilianAssistanceCategoryConfig {
   readonly kind: DynamicEventCategory.CivilianAssistance;
-  readonly assistanceStyle: 'escort' | 'delivery' | 'rescue';
+  readonly assistanceStyle: CivilianAssistanceStyle;
   readonly destination?: Vec2;
+  readonly interactionDistance?: number;
+  readonly requiresOnFootForAccept?: boolean;
+  readonly requiresVehicle?: boolean;
+  readonly followMaxDistance?: number;
+  readonly gracePeriodSec?: number;
+  readonly npcVariantIndex?: number;
+  readonly safeWaypoints?: readonly Vec2[];
+  readonly escortWaypoints?: readonly Vec2[];
+  readonly pickupLabel?: string;
+  readonly destinationLabel?: string;
+  readonly escortColor?: number;
 }
 
 export interface PoliceEncounterCategoryConfig {
@@ -264,7 +281,13 @@ export type DynamicEventMarkerRole =
   | 'race_start'
   | 'race_checkpoint'
   | 'race_finish'
-  | 'race_rival';
+  | 'race_rival'
+  | 'assistance_start'
+  | 'assistance_npc'
+  | 'assistance_pickup'
+  | 'assistance_dropoff'
+  | 'assistance_escort_veh'
+  | 'assistance_escort_dest';
 
 export interface DynamicEventMinimapMarker {
   readonly eventId: string;
@@ -287,6 +310,20 @@ export interface StreetRaceHudMeta {
   readonly raceElapsedSec: number;
 }
 
+export interface CivilianAssistanceHudMeta {
+  readonly style: CivilianAssistanceStyle;
+  readonly stage: 'guiding' | 'pickup' | 'carrying' | 'escorting';
+  readonly destinationLabel: string;
+  readonly distanceToTargetM: number;
+  readonly distanceToPartnerM: number | null;
+  readonly maxPartnerDistanceM: number | null;
+  readonly graceRemainingSec: number | null;
+  readonly packageCollected: boolean;
+  readonly escortWaypointIndex: number;
+  readonly escortWaypointTotal: number;
+  readonly accompaniedRatio: number;
+}
+
 /**
  * Clean HUD summary projection exposed for active-event UI integration.
  */
@@ -300,6 +337,7 @@ export interface DynamicEventHudSummary {
   readonly objectiveText: string | null;
   readonly remainingSec: number | null;
   readonly streetRace?: StreetRaceHudMeta;
+  readonly civilianAssistance?: CivilianAssistanceHudMeta;
 }
 
 export type DynamicEventPositionValidator = (

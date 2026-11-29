@@ -198,7 +198,18 @@ export interface MinimapBlip {
   activityType?: StreetActivityType;
   medal?: StreetActivityMedal;
   eventCategory?: string;
-  markerRole?: 'event' | 'race_start' | 'race_checkpoint' | 'race_finish' | 'race_rival';
+  markerRole?:
+    | 'event'
+    | 'race_start'
+    | 'race_checkpoint'
+    | 'race_finish'
+    | 'race_rival'
+    | 'assistance_start'
+    | 'assistance_npc'
+    | 'assistance_pickup'
+    | 'assistance_dropoff'
+    | 'assistance_escort_veh'
+    | 'assistance_escort_dest';
 }
 
 export interface ActiveDynamicEventHud {
@@ -217,6 +228,19 @@ export interface ActiveDynamicEventHud {
     checkpointIndex: number;
     totalCheckpoints: number;
     raceElapsedSec: number;
+  };
+  civilianAssistance?: {
+    style: 'rescue' | 'delivery' | 'escort';
+    stage: 'guiding' | 'pickup' | 'carrying' | 'escorting';
+    destinationLabel: string;
+    distanceToTargetM: number;
+    distanceToPartnerM: number | null;
+    maxPartnerDistanceM: number | null;
+    graceRemainingSec: number | null;
+    packageCollected: boolean;
+    escortWaypointIndex: number;
+    escortWaypointTotal: number;
+    accompaniedRatio: number;
   };
 }
 

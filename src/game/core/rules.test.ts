@@ -368,6 +368,10 @@ import {
 } from '../activities/streetActivityData';
 import { StreetActivitySystem } from '../activities/streetActivitySystem';
 import {
+  CIVILIAN_ASSISTANCE_EVENTS,
+  CIVILIAN_ASSISTANCE_REWARDS,
+  CIVILIAN_ESCORT_CLEAN_BONUS,
+  CivilianAssistanceSystem,
   DynamicEventCategory,
   DynamicEventDefinition,
   DynamicEventManager,
@@ -384,10 +388,14 @@ import {
   buildStreetRaceRivalTemplates,
   canTransitionEventState,
   createDefaultDynamicEventsSaveData,
+  disposeCivilianAssistanceSharedResources,
   disposeRoadIncidentSharedResources,
   disposeStreetRaceSharedResources,
   distanceToStreetRaceRoute,
+  evaluateCivilianAssistanceAcceptPrompt,
+  evaluateCivilianAssistanceDropoffPrompt,
   evaluateStreetRacePrompt,
+  getCivilianAssistanceConfig,
   getRoadIncidentConfig,
   getRoadIncidentInteractionPoint,
   getStreetRaceConfig,
@@ -396,6 +404,7 @@ import {
   isGameplayStateEligibleForEvents,
   rankStreetRacers,
   sanitizeDynamicEventsSaveData,
+  stepRescueNpcNavigation,
 } from '../events';
 import {
   DistrictId,
@@ -9327,6 +9336,560 @@ test('Phase 2G-3C: AI rivals race via vehicle physics, placement & payout tiers,
   disposeRoadIncidentSharedResources();
   world.dispose();
 });
+
+// ============================================================================
+// PHASE 2G-3D — DYNAMIC WORLD EVENTS: CIVILIAN ASSISTANCE, DELIVERY & ESCORT
+// ============================================================================
+
+test('Phase 2G-3D: All 15 Civilian Assistance encounters cover all 5 districts and 3 styles with clean world clearance and zero overlap', () => {
+  assert.equal(CIVILIAN_ASSISTANCE_EVENTS.length, 15);
+  const byDistrict = new Map<DistrictId, Set<string>>();
+  for (const d of [
+    DistrictId.OceanDrive,
+    DistrictId.Downtown,
+    DistrictId.Residential,
+    DistrictId.Harbour,
+    DistrictId.Entertainment,
+  ]) {
+    byDistrict.set(d, new Set());
+  }
+
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, createMockTextures());
+
+  const starterVehicles = [
+    { x: 90.4, z: 46.5 },
+    { x: 25.5, z: -20 },
+    { x: 91.5, z: 84 },
+    { x: -88, z: 62 },
+  ];
+
+  for (const ev of CIVILIAN_ASSISTANCE_EVENTS) {
+    assert.equal(ev.category, DynamicEventCategory.CivilianAssistance);
+    assert.equal(getDistrictAt(ev.position.x, ev.position.z), ev.district);
+
+    const cfg = getCivilianAssistanceConfig(ev);
+    assert.equal(
+      getDistrictAt(cfg.destination.x, cfg.destination.z),
+      ev.district,
+      `${ev.id} destination must belong to ${ev.district}`,
+    );
+    byDistrict.get(ev.district)!.add(cfg.assistanceStyle);
+
+    const mask = cfg.requiresVehicle ? COLLISION_MASK.DRIVABLE_VEHICLE : COLLISION_MASK.PLAYER;
+    const radius = cfg.requiresVehicle ? 1.45 : 0.75;
+    const pointsToCheck = [
+      { label: 'start', x: ev.position.x, z: ev.position.z },
+      { label: 'dest', x: cfg.destination.x, z: cfg.destination.z },
+      ...cfg.safeWaypoints.map((w, i) => ({ label: `safe_${i}`, x: w.x, z: w.z })),
+      ...cfg.escortWaypoints.map((w, i) => ({ label: `escort_${i}`, x: w.x, z: w.z })),
+    ];
+
+    for (const pt of pointsToCheck) {
+      const col = world.collision.resolveCircle(pt.x, pt.z, radius, mask);
+      assert.equal(
+        col.hit,
+        false,
+        `${ev.id} ${pt.label} (${pt.x}, ${pt.z}) overlapped static collider`,
+      );
+      if (
+        cfg.assistanceStyle === 'escort' &&
+        (pt.label.startsWith('escort_') || pt.label === 'start')
+      ) {
+        assert.ok(
+          isPointInDrivingRoad(pt.x, pt.z, ROAD_WIDTH * 0.5),
+          `${ev.id} escort point ${pt.label} (${pt.x}, ${pt.z}) must sit on paved road`,
+        );
+      }
+      const distStart = Math.hypot(pt.x - ev.position.x, pt.z - ev.position.z);
+      assert.ok(
+        typeof ev.abandonRadius === 'number' && distStart + 25 <= ev.abandonRadius,
+        `${ev.id} abandonRadius (${ev.abandonRadius}) must comfortably contain ${pt.label} (${distStart.toFixed(1)}m)`,
+      );
+    }
+
+    // Zero overlap with Vice Tokens, Street Activities, Road Incidents, Street Race starts, or starter vehicles
+    for (const tok of VICE_TOKENS) {
+      const d = Math.hypot(ev.position.x - tok.x, ev.position.z - tok.z);
+      assert.ok(d >= 4.0, `${ev.id} start too close to Vice Token ${tok.id} (${d.toFixed(2)}m)`);
+    }
+    for (const act of STREET_ACTIVITIES) {
+      const d = Math.hypot(ev.position.x - act.x, ev.position.z - act.z);
+      assert.ok(d >= 5.0, `${ev.id} start too close to Street Activity ${act.id} (${d.toFixed(2)}m)`);
+    }
+    for (const inc of ROAD_INCIDENTS) {
+      const d = Math.hypot(ev.position.x - inc.position.x, ev.position.z - inc.position.z);
+      assert.ok(d >= 6.0, `${ev.id} start too close to Road Incident ${inc.id} (${d.toFixed(2)}m)`);
+    }
+    for (const sr of STREET_RACES) {
+      const d = Math.hypot(ev.position.x - sr.position.x, ev.position.z - sr.position.z);
+      assert.ok(d >= 6.0, `${ev.id} start too close to Street Race ${sr.id} (${d.toFixed(2)}m)`);
+    }
+    for (const sv of starterVehicles) {
+      const d = Math.hypot(ev.position.x - sv.x, ev.position.z - sv.z);
+      assert.ok(d >= 6.0, `${ev.id} start too close to starter vehicle (${d.toFixed(2)}m)`);
+    }
+  }
+
+  for (const [d, styles] of byDistrict.entries()) {
+    assert.equal(styles.size, 3, `${d} must cover rescue, delivery, and escort`);
+    assert.ok(styles.has('rescue') && styles.has('delivery') && styles.has('escort'));
+  }
+
+  world.dispose();
+});
+
+test('Phase 2G-3D: Civilian Rescue requires on-foot [E] accept, pauses cleanly, handles separation abandon, and completes only when NPC & player arrive', () => {
+  const tex = createMockTextures();
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, tex);
+  let rewardTotal = 0;
+  let rewardGrants = 0;
+
+  const assistance = new CivilianAssistanceSystem({
+    contactShadowMap: tex.contactShadowMap,
+    worldCollision: world.collision,
+    headless: true,
+  });
+
+  const mgr = new DynamicEventManager({
+    hostBridge: {
+      grantReward: (amt) => {
+        rewardTotal += amt;
+        rewardGrants += 1;
+        return true;
+      },
+      pushNotification: () => {},
+      playAudio: () => {},
+    },
+  });
+  mgr.registerCategoryHandler(DynamicEventCategory.CivilianAssistance, assistance.createHandler());
+  mgr.registerEvents(CIVILIAN_ASSISTANCE_EVENTS);
+
+  const rescueDef = CIVILIAN_ASSISTANCE_EVENTS.find((e) => e.id === 'civilian_rescue_ocean')!;
+  const cfg = getCivilianAssistanceConfig(rescueDef);
+  assert.equal(mgr.makeEventAvailable(rescueDef.id), true);
+  assert.equal(assistance.getLiveEncounterCount(), 1);
+
+  const snap: DynamicEventWorldSnapshot = {
+    dt: 0.05,
+    gameState: GameState.Playing,
+    playerX: rescueDef.position.x,
+    playerZ: rescueDef.position.z,
+    playerHeading: 0,
+    playerHealth: 100,
+    inVehicle: true,
+    vehicleSpecId: 'veloce_gt',
+    vehicleSpeedMs: 0,
+    vehicleCondition: 100,
+    district: rescueDef.district,
+    wantedStars: 0,
+    timeHours: 14,
+    weather: WeatherType.Clear,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+    actionJustPressed: true,
+  };
+
+  // 1. In-vehicle [E] must NOT accept rescue; prompt guides player to exit [F]
+  mgr.update(snap);
+  assert.equal(mgr.getEventInstance(rescueDef.id)?.state, DynamicEventState.Available);
+  const inVehPrompt = assistance.getContextualPrompt({
+    availableInstances: mgr.getAllInstances(),
+    activeEvent: mgr.getActiveEvent(),
+    playerX: snap.playerX,
+    playerZ: snap.playerZ,
+    inVehicle: true,
+    vehicleSpeedMs: 0,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+  });
+  assert.ok(inVehPrompt && inVehPrompt.includes('[F]'), `Expected [F] prompt, got ${inVehPrompt}`);
+
+  // 2. On foot without [E] shows prompt and does NOT auto-accept
+  snap.inVehicle = false;
+  snap.actionJustPressed = false;
+  mgr.update(snap);
+  assert.equal(mgr.getEventInstance(rescueDef.id)?.state, DynamicEventState.Available);
+  const onFootPrompt = assistance.getContextualPrompt({
+    availableInstances: mgr.getAllInstances(),
+    activeEvent: mgr.getActiveEvent(),
+    playerX: snap.playerX,
+    playerZ: snap.playerZ,
+    inVehicle: false,
+    vehicleSpeedMs: 0,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+  });
+  assert.ok(onFootPrompt && onFootPrompt.includes('[E]'), `Expected [E] prompt, got ${onFootPrompt}`);
+
+  // 3. Accept rescue with [E]
+  snap.actionJustPressed = true;
+  mgr.update(snap);
+  snap.actionJustPressed = false;
+  assert.equal(mgr.getEventInstance(rescueDef.id)?.state, DynamicEventState.Active);
+
+  // 4. Pause freezes active rescue NPC movement and grace countdown
+  const beforePause = assistance.getLiveEncounterDebugState(rescueDef.id)!;
+  snap.gameState = GameState.Paused;
+  snap.playerX = cfg.destination.x;
+  snap.playerZ = cfg.destination.z;
+  for (let i = 0; i < 30; i++) mgr.update(snap);
+  const afterPause = assistance.getLiveEncounterDebugState(rescueDef.id)!;
+  assert.equal(afterPause.npcX, beforePause.npcX);
+  assert.equal(afterPause.npcZ, beforePause.npcZ);
+  assert.equal(mgr.getEventInstance(rescueDef.id)?.state, DynamicEventState.Active);
+
+  // 5. Separation beyond followMaxDistance drains grace countdown -> fails ('abandoned') with $0
+  snap.gameState = GameState.Playing;
+  snap.playerX = rescueDef.position.x;
+  snap.playerZ = rescueDef.position.z + 25; // > 14m followMaxDistance
+  for (let i = 0; i < 260; i++) {
+    mgr.update(snap);
+    if (mgr.getActiveEvent() === null) break;
+  }
+  assert.equal(mgr.getActiveEvent(), null, 'Sustained separation must abandon rescue');
+  assert.equal(rewardTotal, 0);
+  assert.equal(assistance.getLiveEncounterCount(), 0);
+
+  // 6. Dispatch a fresh district rescue (Downtown) and verify completion requires BOTH NPC arrival AND player nearby
+  const rescueDowntown = CIVILIAN_ASSISTANCE_EVENTS.find((e) => e.id === 'civilian_rescue_downtown')!;
+  const cfgDt = getCivilianAssistanceConfig(rescueDowntown);
+  assert.equal(mgr.makeEventAvailable(rescueDowntown.id), true);
+  snap.playerX = rescueDowntown.position.x;
+  snap.playerZ = rescueDowntown.position.z;
+  snap.district = rescueDowntown.district;
+  snap.actionJustPressed = true;
+  mgr.update(snap);
+  snap.actionJustPressed = false;
+
+  // Test pure navigation step collision resistance & completion gate directly
+  const navStep = stepRescueNpcNavigation({
+    npcX: cfgDt.destination.x,
+    npcZ: cfgDt.destination.z - 1.0,
+    npcHeading: 0,
+    waypointIndex: cfgDt.safeWaypoints.length - 1,
+    waypoints: cfgDt.safeWaypoints,
+    destination: cfgDt.destination,
+    playerX: cfgDt.destination.x,
+    playerZ: cfgDt.destination.z - 12.0, // > 9m nearby threshold
+    followMaxDistance: cfgDt.followMaxDistance,
+    graceRemainingSec: cfgDt.gracePeriodSec,
+    gracePeriodSec: cfgDt.gracePeriodSec,
+    dt: 0.05,
+    worldCollision: world.collision,
+  });
+  assert.equal(navStep.reachedDestination, false, 'Player far from destination must not complete rescue');
+
+  // Walk player step by step through safeWaypoints so NPC follows cleanly to Downtown Plaza Steps
+  let wpIdx = 0;
+  for (let i = 0; i < 600; i++) {
+    const dbg = assistance.getLiveEncounterDebugState(rescueDowntown.id);
+    if (!dbg) break;
+    const wp = cfgDt.safeWaypoints[wpIdx] ?? cfgDt.destination;
+    if (Math.hypot(dbg.npcX - wp.x, dbg.npcZ - wp.z) < 3.2 && wpIdx < cfgDt.safeWaypoints.length - 1) {
+      wpIdx++;
+    }
+    const target = cfgDt.safeWaypoints[wpIdx] ?? cfgDt.destination;
+    const dx = target.x - dbg.npcX;
+    const dz = target.z - dbg.npcZ;
+    const d = Math.hypot(dx, dz);
+    if (d > 2.2) {
+      snap.playerX = dbg.npcX + (dx / d) * Math.min(d, 4.0);
+      snap.playerZ = dbg.npcZ + (dz / d) * Math.min(d, 4.0);
+    } else {
+      snap.playerX = cfgDt.destination.x;
+      snap.playerZ = cfgDt.destination.z;
+    }
+    mgr.update(snap);
+  }
+
+  assert.equal(mgr.getEventInstance(rescueDowntown.id)?.completionCount, 1);
+  assert.equal(rewardTotal, CIVILIAN_ASSISTANCE_REWARDS.rescue);
+  assert.equal(rewardGrants, 1, 'Rescue reward must grant once');
+  assert.equal(assistance.getLiveEncounterCount(), 0);
+
+  mgr.dispose();
+  assistance.dispose();
+  disposeCivilianAssistanceSharedResources();
+  world.dispose();
+});
+
+test('Phase 2G-3D: Courier Delivery toggles carried parcel visual, guards drop-off distance/speed, grants payout once, and cleans up on expire/cancel', () => {
+  const tex = createMockTextures();
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, tex);
+  let rewardTotal = 0;
+  let grantCount = 0;
+  const carryStates: boolean[] = [];
+
+  const assistance = new CivilianAssistanceSystem({
+    contactShadowMap: tex.contactShadowMap,
+    worldCollision: world.collision,
+    headless: true,
+    onParcelCarryChanged: (carrying) => {
+      carryStates.push(carrying);
+    },
+  });
+
+  const mgr = new DynamicEventManager({
+    hostBridge: {
+      grantReward: (amt) => {
+        rewardTotal += amt;
+        grantCount += 1;
+        return true;
+      },
+      pushNotification: () => {},
+      playAudio: () => {},
+    },
+  });
+  mgr.registerCategoryHandler(DynamicEventCategory.CivilianAssistance, assistance.createHandler());
+  mgr.registerEvents(CIVILIAN_ASSISTANCE_EVENTS);
+
+  const deliveryDef = CIVILIAN_ASSISTANCE_EVENTS.find((e) => e.id === 'civilian_delivery_ocean')!;
+  const cfg = getCivilianAssistanceConfig(deliveryDef);
+  assert.equal(mgr.makeEventAvailable(deliveryDef.id), true);
+
+  const snap: DynamicEventWorldSnapshot = {
+    dt: 0.05,
+    gameState: GameState.Playing,
+    playerX: deliveryDef.position.x,
+    playerZ: deliveryDef.position.z,
+    playerHeading: 0,
+    playerHealth: 100,
+    inVehicle: false,
+    vehicleSpecId: null,
+    vehicleSpeedMs: 0,
+    vehicleCondition: 100,
+    district: deliveryDef.district,
+    wantedStars: 0,
+    timeHours: 11,
+    weather: WeatherType.Clear,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+    actionJustPressed: true,
+  };
+
+  // 1. Pick up parcel on foot with [E]
+  mgr.update(snap);
+  assert.equal(mgr.getEventInstance(deliveryDef.id)?.state, DynamicEventState.Active);
+  assert.equal(assistance.isCarryingParcel(), true);
+  assert.deepEqual(carryStates, [true]);
+
+  const activeHud = assistance.enrichHudSummary(
+    mgr.getActiveHudSummary(),
+    snap.playerX,
+    snap.playerZ,
+  )!;
+  assert.equal(activeHud.civilianAssistance?.style, 'delivery');
+  assert.equal(activeHud.civilianAssistance?.packageCollected, true);
+
+  // 2. Pressing [E] away from destination or at high speed in car must NOT complete delivery
+  mgr.update(snap);
+  assert.equal(mgr.getEventInstance(deliveryDef.id)?.state, DynamicEventState.Active);
+
+  snap.playerX = cfg.destination.x;
+  snap.playerZ = cfg.destination.z;
+  snap.inVehicle = true;
+  snap.vehicleSpecId = 'veloce_gt';
+  snap.vehicleSpeedMs = 12; // Too fast!
+  mgr.update(snap);
+  assert.equal(mgr.getEventInstance(deliveryDef.id)?.state, DynamicEventState.Active);
+  const fastPrompt = assistance.getContextualPrompt({
+    availableInstances: mgr.getAllInstances(),
+    activeEvent: mgr.getActiveEvent(),
+    playerX: snap.playerX,
+    playerZ: snap.playerZ,
+    inVehicle: true,
+    vehicleSpeedMs: 12,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+  });
+  assert.ok(fastPrompt && fastPrompt.toLowerCase().includes('slow down'));
+
+  // 3. Stop / on-foot at dropoff and press [E] -> single payout + parcel cleared
+  snap.inVehicle = false;
+  snap.vehicleSpeedMs = 0;
+  snap.actionJustPressed = true;
+  mgr.update(snap);
+
+  assert.equal(mgr.getEventInstance(deliveryDef.id)?.completionCount, 1);
+  assert.equal(rewardTotal, CIVILIAN_ASSISTANCE_REWARDS.delivery);
+  assert.equal(grantCount, 1);
+  assert.equal(assistance.isCarryingParcel(), false);
+  assert.equal(carryStates[carryStates.length - 1], false);
+  assert.equal(assistance.getLiveEncounterCount(), 0);
+
+  // 4. Canceling mid-delivery clears carried parcel and grants $0
+  const harborDelivery = CIVILIAN_ASSISTANCE_EVENTS.find(
+    (e) => e.id === 'civilian_delivery_harbour',
+  )!;
+  assert.equal(mgr.makeEventAvailable(harborDelivery.id), true);
+  snap.playerX = harborDelivery.position.x;
+  snap.playerZ = harborDelivery.position.z;
+  snap.actionJustPressed = true;
+  mgr.update(snap);
+  assert.equal(assistance.isCarryingParcel(), true);
+
+  mgr.cancelActiveEvents(true);
+  assert.equal(assistance.isCarryingParcel(), false);
+  assert.equal(rewardTotal, CIVILIAN_ASSISTANCE_REWARDS.delivery);
+
+  mgr.dispose();
+  assistance.dispose();
+  disposeCivilianAssistanceSharedResources();
+  world.dispose();
+});
+
+test('Phase 2G-3D: Civilian Escort drives via vehicle physics, exposes footprint, enforces accompaniment/vehicle eligibility, and grants escort + clean bonus', () => {
+  const tex = createMockTextures();
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, tex);
+  let rewardTotal = 0;
+  let grantCount = 0;
+
+  const assistance = new CivilianAssistanceSystem({
+    contactShadowMap: tex.contactShadowMap,
+    worldCollision: world.collision,
+    headless: true,
+  });
+
+  const mgr = new DynamicEventManager({
+    hostBridge: {
+      grantReward: (amt) => {
+        rewardTotal += amt;
+        grantCount += 1;
+        return true;
+      },
+      pushNotification: () => {},
+      playAudio: () => {},
+    },
+  });
+  mgr.registerCategoryHandler(DynamicEventCategory.CivilianAssistance, assistance.createHandler());
+  mgr.registerEvents(CIVILIAN_ASSISTANCE_EVENTS);
+
+  const escortDef = CIVILIAN_ASSISTANCE_EVENTS.find((e) => e.id === 'civilian_escort_ocean')!;
+  const cfg = getCivilianAssistanceConfig(escortDef);
+  assert.equal(mgr.makeEventAvailable(escortDef.id), true);
+  assert.equal(assistance.getVehicleFootprints().length, 1, 'Escort car must publish collision footprint');
+
+  // Verify minimap blip roles & distinct category handling
+  const availableBlips = assistance.getMinimapBlipsForEvent(mgr.getEventInstance(escortDef.id)!);
+  assert.equal(availableBlips.length, 1);
+  assert.equal(availableBlips[0].markerRole, 'assistance_start');
+
+  const snap: DynamicEventWorldSnapshot = {
+    dt: 0.05,
+    gameState: GameState.Playing,
+    playerX: escortDef.position.x,
+    playerZ: escortDef.position.z + 3,
+    playerHeading: 0,
+    playerHealth: 100,
+    inVehicle: false,
+    vehicleSpecId: null,
+    vehicleSpeedMs: 0,
+    vehicleCondition: 100,
+    district: escortDef.district,
+    wantedStars: 0,
+    timeHours: 16,
+    weather: WeatherType.Clear,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+    actionJustPressed: true,
+  };
+
+  // 1. On foot [E] must NOT accept escort
+  mgr.update(snap);
+  assert.equal(mgr.getEventInstance(escortDef.id)?.state, DynamicEventState.Available);
+
+  // 2. Accept in stopped vehicle -> AI drives along Ocean Drive waypoints
+  snap.inVehicle = true;
+  snap.vehicleSpecId = 'veloce_gt';
+  snap.vehicleSpeedMs = 0;
+  mgr.update(snap);
+  snap.actionJustPressed = false;
+  assert.equal(mgr.getEventInstance(escortDef.id)?.state, DynamicEventState.Active);
+
+  const activeBlips = assistance.getMinimapBlipsForEvent(mgr.getEventInstance(escortDef.id)!);
+  assert.equal(activeBlips.length, 2);
+  assert.equal(activeBlips[0].markerRole, 'assistance_escort_veh');
+  assert.equal(activeBlips[1].markerRole, 'assistance_escort_dest');
+
+  // Step simulation while keeping player right behind the escort sedan until it reaches destination
+  for (let i = 0; i < 650; i++) {
+    const dbg = assistance.getLiveEncounterDebugState(escortDef.id);
+    if (!dbg || dbg.escortX === null || dbg.escortZ === null) break;
+    snap.playerX = dbg.escortX;
+    snap.playerZ = dbg.escortZ + 8;
+    mgr.update(snap);
+    if (mgr.getActiveEvent() === null) break;
+  }
+
+  assert.equal(mgr.getEventInstance(escortDef.id)?.completionCount, 1);
+  assert.equal(
+    rewardTotal,
+    CIVILIAN_ASSISTANCE_REWARDS.escort + CIVILIAN_ESCORT_CLEAN_BONUS,
+  );
+  assert.equal(grantCount, 1);
+  assert.equal(assistance.getLiveEncounterCount(), 0);
+  assert.equal(assistance.getVehicleFootprints().length, 0);
+
+  // 3. Dispatch a fresh district escort and verify exiting vehicle mid-escort fails cleanly with $0 extra money
+  const escortDowntown = CIVILIAN_ASSISTANCE_EVENTS.find((e) => e.id === 'civilian_escort_downtown')!;
+  assert.equal(mgr.makeEventAvailable(escortDowntown.id), true);
+  snap.playerX = escortDowntown.position.x;
+  snap.playerZ = escortDowntown.position.z + 3;
+  snap.district = escortDowntown.district;
+  snap.inVehicle = true;
+  snap.actionJustPressed = true;
+  mgr.update(snap);
+  snap.actionJustPressed = false;
+  assert.equal(mgr.getEventInstance(escortDowntown.id)?.state, DynamicEventState.Active);
+
+  const moneyBeforeExit = rewardTotal;
+  snap.inVehicle = false;
+  mgr.update(snap);
+  assert.equal(mgr.getActiveEvent(), null, 'Exiting vehicle mid-escort must end escort');
+  assert.equal(rewardTotal, moneyBeforeExit);
+  assert.equal(assistance.getLiveEncounterCount(), 0);
+
+  // 4. Verify save persistence round-trip & resetForNewGame()
+  const persisted = sanitizeDynamicEventsSaveData(mgr.exportPersistence());
+  assert.equal(persisted.records[escortDef.id]?.completions, 1);
+  assert.equal(persisted.totalCompleted, 1);
+  mgr.resetForNewGame();
+  assert.equal(mgr.getTotalCompletedCount(), 0);
+
+  // Also test prompt helpers & mutual non-conflict sanity check
+  const promptOk = evaluateCivilianAssistanceAcceptPrompt({
+    style: 'rescue',
+    distance: 3.0,
+    interactionDistance: 5.2,
+    requiresOnFootForAccept: true,
+    requiresVehicle: false,
+    inVehicle: false,
+    vehicleSpeedMs: 0,
+    hasLineOfSight: true,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+  });
+  assert.equal(promptOk.canAccept, true);
+
+  const dropDenied = evaluateCivilianAssistanceDropoffPrompt({
+    distanceToDropoff: 2.0,
+    inVehicle: true,
+    vehicleSpeedMs: 9.0,
+    hasLineOfSight: true,
+    destinationLabel: cfg.destinationLabel,
+  });
+  assert.equal(dropDenied.canDeliver, false);
+
+  mgr.dispose();
+  assistance.dispose();
+  disposeCivilianAssistanceSharedResources();
+  world.dispose();
+});
+
 
 
 
