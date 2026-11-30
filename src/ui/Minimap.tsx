@@ -346,6 +346,50 @@ export function Minimap({
           continue;
         }
 
+        if (b.eventCategory === 'police_encounter' || b.markerRole === 'police_checkpoint') {
+          const dx = bx - cx;
+          const dy = by - cy;
+          const maxR = cx - 8;
+          const dist = Math.hypot(dx, dy);
+          if (dist > maxR && dist > 0.001) {
+            bx = cx + (dx / dist) * maxR;
+            by = cy + (dy / dist) * maxR;
+          }
+          // Distinct VCPD routine-check blue/red split shield badge (clamped to radar edge)
+          ctx.save();
+          ctx.translate(bx, by);
+          ctx.fillStyle = '#2563eb';
+          ctx.strokeStyle = '#090b12';
+          ctx.lineWidth = 1.6;
+          ctx.beginPath();
+          ctx.moveTo(0, -5.2);
+          ctx.lineTo(4.6, -2.4);
+          ctx.lineTo(3.8, 2.8);
+          ctx.lineTo(0, 5.4);
+          ctx.lineTo(-3.8, 2.8);
+          ctx.lineTo(-4.6, -2.4);
+          ctx.closePath();
+          ctx.fill();
+          ctx.stroke();
+
+          // Red half accent stripe + crisp white center dot
+          ctx.fillStyle = '#ef4444';
+          ctx.beginPath();
+          ctx.moveTo(0, -4.4);
+          ctx.lineTo(3.8, -2.0);
+          ctx.lineTo(3.1, 2.2);
+          ctx.lineTo(0, 4.4);
+          ctx.closePath();
+          ctx.fill();
+
+          ctx.fillStyle = '#f8fafc';
+          ctx.beginPath();
+          ctx.arc(0, 0, 1.4, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+          continue;
+        }
+
         const dx = bx - cx;
         const dy = by - cy;
         const maxR = cx - 8;

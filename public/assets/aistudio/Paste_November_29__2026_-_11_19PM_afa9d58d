@@ -1,0 +1,1036 @@
+# MINI VICE CITY — PHASE 2G-3E
+## Dynamic World Events: Police Encounters, Patrol Response & High-Intensity Pursuits
+
+You are continuing development of the existing MINI VICE CITY project.
+
+Your task is to IMPLEMENT this phase directly inside the project using Google AI Studio Build mode.
+
+**Do not provide code snippets or instructions for me to implement. Inspect, edit, test, and build the actual project files.**
+
+This is the final category of Phase 2G-3: Dynamic World Events.
+
+Previously completed:
+
+- Phase 2G-3A — Dynamic Event Framework.
+- Phase 2G-3B — Road Incidents.
+- Phase 2G-3C — Street Racing.
+- Phase 2G-3D — Civilian Assistance.
+
+Now implement:
+
+`DynamicEventCategory.PoliceEncounter`
+
+The objective is to make VCPD feel like a responsive police force in an open-world city. Police encounters should arise naturally during free roam, react to the player's wanted status, and provide meaningful interactive gameplay.
+
+This must integrate with the existing wanted system, police vehicles, patrol AI, pursuit mechanics, minimap, HUD, and audio.
+
+**Critical architectural rule:** The existing `PoliceSystem` remains the authoritative owner of wanted levels, police units, active pursuit vehicles, escape timers, and bust mechanics. Do not create a competing wanted-level or police-chase system.
+
+---
+
+# 1. Inspect the actual project first
+
+Before editing anything, inspect the latest source code.
+
+### Dynamic event framework
+
+- `src/game/events/eventTypes.ts`
+- `src/game/events/eventLifecycle.ts`
+- `src/game/events/eventPersistence.ts`
+- `src/game/events/spawnDirector.ts`
+- `src/game/events/dynamicEventManager.ts`
+- `src/game/events/index.ts`
+
+### Existing police implementation
+
+- `src/game/police/policeSystem.ts`
+- `src/game/core/gameEngine.ts`
+- `src/game/audio/soundEngine.ts`
+- `src/game/world/worldCollision.ts`
+- `src/game/world/cityData.ts`
+- `src/game/vehicles/vehicleModels.ts`
+- `src/game/vehicles/vehiclePhysics.ts`
+
+### Existing event implementations
+
+- `src/game/events/roadIncidentData.ts`
+- `src/game/events/roadIncidentSystem.ts`
+- `src/game/events/streetRaceData.ts`
+- `src/game/events/streetRaceSystem.ts`
+- `src/game/events/civilianAssistanceData.ts`
+- `src/game/events/civilianAssistanceSystem.ts`
+
+### UI and controls
+
+- `src/game/types.ts`
+- `src/game/core/input.ts`
+- `src/ui/GameHud.tsx`
+- `src/ui/Minimap.tsx`
+- `src/ui/Overlays.tsx`
+- `src/App.tsx`
+
+Understand the current implementation of:
+
+1. `WantedState`.
+2. `addWantedHeat()`.
+3. `stepWantedCooldown()`.
+4. `PoliceSystem.reportInfraction()`.
+5. `PoliceSystem.clearWanted()`.
+6. `PoliceSystem.update()`.
+7. Police unit spawning and removal.
+8. Police pursuit target calculation and movement.
+9. Police minimap blips.
+10. Police vehicle footprints.
+11. Existing siren proximity and audio integration.
+12. Existing dynamic-event handler lifecycle.
+13. GameEngine's order of police updates and dynamic-event updates.
+14. Game-over, bust, mission cancellation, new game, and disposal behavior.
+
+The current project already has:
+
+- A 0–5 star wanted level.
+- Accumulating police heat.
+- Existing police pursuit vehicles.
+- Patrol spawning based on wanted stars.
+- Pursuit and interception movement.
+- Line-of-sight-based escape behavior.
+- Escape timers.
+- A bust mechanic.
+- Existing escape rewards.
+- Continuous police siren audio.
+
+Reuse all of these.
+
+Do not assume the police system works differently from its actual implementation.
+
+---
+
+# 2. Three police encounter styles
+
+Implement the three styles represented in the existing type:
+
+- `suspicious_activity`
+- `patrol_response`
+- `pursuit`
+
+Each style must produce a distinguishable gameplay experience.
+
+## A. SUSPICIOUS ACTIVITY — VCPD Routine Vehicle Check
+
+This is an optional roadside police encounter available when the player has no active wanted stars.
+
+### Scenario
+
+A VCPD cruiser is positioned at a safe roadside pull-over location.
+
+The vehicle has visible police markings and restrained flashing lights. A marked stopping area or suitable beacon indicates where the player should pull over.
+
+### Gameplay
+
+1. The routine checkpoint becomes available in a suitable district.
+2. The player discovers the checkpoint through the minimap and visible police cruiser.
+3. Approaching the scene in a vehicle produces a contextual prompt.
+4. The player slows down and stops near the designated stopping area.
+5. The player presses E to cooperate.
+6. A brief vehicle inspection begins.
+7. The player must remain stopped inside the inspection area for the required duration.
+8. The inspection succeeds.
+9. The event completes, displays a clearance notification, and issues a small cooperation reward.
+
+### Suggested interaction rules
+
+- Must be in a vehicle.
+- Must be within approximately 6–8 metres of the stopping point.
+- Vehicle speed must be below approximately 2–3 m/s when accepting.
+- Must remain within the stopping area.
+- Inspection duration approximately 3–5 seconds.
+- Do not accept merely because the player drives through the location.
+
+Example prompts:
+
+`VCPD ROUTINE CHECK`
+`SLOW DOWN AND PULL OVER`
+
+Once stopped:
+
+`PRESS E TO COOPERATE`
+
+During inspection:
+
+`VEHICLE INSPECTION IN PROGRESS`
+
+Upon success:
+
+`VCPD CHECK CLEARED`
+
+### Refusing an accepted stop
+
+If the player explicitly accepts the inspection and then abandons it by driving away, the event should fail and the police system should receive an appropriate infraction report.
+
+Use the existing `PoliceSystem.reportInfraction()` path.
+
+Do not award money for refusing or abandoning a stop.
+
+**Ignoring an available checkpoint must not create wanted heat.** Only abandoning an already accepted inspection should trigger the refusal response.
+
+The player should never be forced into an inspection simply by passing near a police cruiser.
+
+---
+
+## B. PATROL RESPONSE — VCPD Dispatch
+
+This encounter represents a normal police response to a low-level wanted situation.
+
+### Trigger conditions
+
+- Existing wanted stars: approximately 1–2.
+- Player is in active gameplay.
+- Existing `PoliceSystem` has spawned its normal patrol vehicles.
+- No incompatible mission or dynamic event is active.
+
+### Gameplay
+
+1. The player commits an existing in-game infraction.
+2. `PoliceSystem` increases wanted heat and spawns normal VCPD patrol units.
+3. The dynamic event system recognizes that an eligible patrol response is underway.
+4. A dispatch notification appears.
+5. The HUD displays a patrol response objective.
+6. Existing police AI continues pursuing the player.
+7. The player must break police detection and clear their wanted level using the existing escape mechanics.
+8. When the wanted level reaches zero, the encounter completes.
+9. The player receives a modest dispatch-resolution bonus through the DynamicEventManager.
+
+Example notifications:
+
+`VCPD DISPATCH`
+`Patrol units responding to your location`
+
+Active objective:
+
+`LOSE THE RESPONDING PATROL`
+
+After successful escape:
+
+`VCPD RESPONSE EVADED`
+
+### Critical rules
+
+- Do not spawn duplicate police vehicles when normal PoliceSystem patrol units already exist.
+- Reuse the existing police vehicles.
+- Do not create a second wanted-level tracker.
+- Do not replace `stepWantedCooldown()`.
+- Do not award the normal per-star escape reward a second time.
+- The dynamic event reward should be a separate, modest dispatch-resolution bonus.
+
+---
+
+## C. PURSUIT — HIGH-INTENSITY VCPD RESPONSE
+
+This is the more challenging police encounter.
+
+### Trigger conditions
+
+- Existing wanted stars: approximately 3–5.
+- Player is actively driving.
+- Existing police patrol units are already responding.
+- The current district and event conditions permit the encounter.
+
+### Gameplay
+
+1. Wanted level escalates to the configured threshold.
+2. The event system recognizes a high-intensity pursuit.
+3. A high-priority dispatch notification appears.
+4. The HUD changes to a high-intensity pursuit objective.
+5. Existing police units receive an appropriate high-intensity interception directive.
+6. Police response becomes more challenging, while remaining fair and physically grounded.
+7. The player must escape the existing VCPD pursuit.
+8. The existing PoliceSystem clears wanted stars when its escape conditions succeed.
+9. The dynamic event completes and provides a separate high-intensity evasion bonus.
+
+Example notification:
+
+`VCPD EMERGENCY RESPONSE`
+
+Objective:
+
+`HIGH-INTENSITY PURSUIT — EVADE ALL PATROLS`
+
+Successful completion:
+
+`PURSUIT LOST — VCPD UNABLE TO REACQUIRE`
+
+### High-intensity behavior
+
+Do not create a completely separate pursuit simulation.
+
+Extend the existing `PoliceSystem` with a small, explicit dynamic response directive.
+
+Possible response modes:
+
+- `standard`
+- `high_intensity`
+
+When high-intensity mode is active, use the existing police units to implement appropriately stronger behavior:
+
+- More predictive interception.
+- Slightly more assertive flank positioning.
+- Increased chase pressure.
+- Use an additional existing police unit where the current unit pool permits.
+- More responsive pursuit targeting.
+
+The implementation must remain bounded by the existing maximum police unit count.
+
+Do not spawn unlimited backup vehicles.
+
+Do not allow unavoidable collisions or instant busts.
+
+Do not make police vehicles teleport in front of the player.
+
+Do not make the pursuit impossible to escape.
+
+The existing PoliceSystem escape timer, line-of-sight behavior, and bust system must remain authoritative.
+
+---
+
+# 3. Five-district police encounter coverage
+
+Use the actual district enum values:
+
+| Internal ID | Display name |
+|---|---|
+| `DistrictId.OceanDrive` | Ocean Drive |
+| `DistrictId.Downtown` | Downtown Vice |
+| `DistrictId.Residential` | Coral Heights |
+| `DistrictId.Harbour` | Vice Industrial Harbour |
+| `DistrictId.Entertainment` | Neon Mile |
+
+Implement 15 deterministic encounter definitions:
+
+- Five suspicious-activity routine checks.
+- Five patrol-response definitions.
+- Five high-intensity pursuit definitions.
+
+Each district should have one suitable definition of each type.
+
+Use meaningful IDs, such as:
+
+- `police_suspicious_ocean`
+- `police_patrol_ocean`
+- `police_pursuit_ocean`
+
+Use consistent IDs for the other four districts.
+
+### Location rules
+
+Inspect the actual city geometry and world coordinates.
+
+Routine police checks should use safe roadside pull-over areas.
+
+Police response and pursuit definitions should use valid district anchors that do not block important roads.
+
+Requirements:
+
+- Correct `DistrictId` values.
+- Correct `getDistrictAt()` result.
+- Finite positions.
+- Inside playable island boundaries.
+- Valid world collision clearance.
+- No overlap with buildings, water, or seawalls.
+- No obstruction of critical junctions.
+- No overlap with Vice Tokens.
+- No overlap with Speed Traps or Drift Zones.
+- No overlap with road incidents.
+- No overlap with street race start lines or checkpoints.
+- No overlap with civilian pickup, drop-off, and escort positions.
+- No overlap with player starter vehicle spawns.
+
+Do not blindly copy old coordinates.
+
+Create deterministic location-validation tests.
+
+---
+
+# 4. Dedicated PoliceEncounterSystem
+
+Build the dynamic police encounter implementation inside:
+
+`src/game/events/`
+
+Suggested modules:
+
+- `policeEncounterData.ts`
+- `policeEncounterSystem.ts`
+- `policeEncounterVisuals.ts`
+
+Follow actual project conventions.
+
+Separate:
+
+1. Police encounter definitions.
+2. Suspicious-activity scene creation.
+3. Routine vehicle inspection lifecycle.
+4. Patrol-response tracking.
+5. High-intensity pursuit tracking.
+6. Police response mode coordination.
+7. HUD and minimap projections.
+8. Cleanup and persistence integration.
+
+The existing `DynamicEventManager` must remain the central event lifecycle owner.
+
+Use:
+
+- `DynamicEventCategory.PoliceEncounter`
+- `PoliceEncounterCategoryConfig`
+- `DynamicEventDefinition`
+- `DynamicEventHandler`
+- `DynamicEventActionContext`
+
+Do not create another event manager.
+
+Do not create another game loop.
+
+Do not implement a separate wanted-state object.
+
+---
+
+# 5. Integrate safely with the existing PoliceSystem
+
+This is the most important architectural requirement.
+
+The PoliceSystem already owns:
+
+- Police vehicle instances.
+- Wanted stars.
+- Wanted heat.
+- Active cruiser count.
+- Police pursuit updates.
+- Siren proximity.
+- Escape timers.
+- Bust detection.
+- Police minimap blips.
+- Police vehicle footprints.
+
+Keep it authoritative.
+
+### Minimal public API extensions
+
+Where required, add small public APIs to `PoliceSystem` for:
+
+- Reading the number of active police units.
+- Reading useful pursuit telemetry.
+- Setting a temporary dynamic response mode.
+- Resetting the temporary response mode safely.
+- Reading the current response mode where required for testing.
+
+The Dynamic Police Encounter system must not access private police unit arrays.
+
+### Response mode lifecycle
+
+If a dynamic high-intensity encounter sets a response mode:
+
+- Set it only when the relevant event is active.
+- Reuse existing PoliceSystem movement and vehicle models.
+- Reset it on event completion.
+- Reset it on event failure.
+- Reset it on event expiration.
+- Reset it on cancellation.
+- Reset it on new game.
+- Reset it on engine disposal.
+
+When the event ends, normal wanted-level behavior must resume immediately.
+
+Do not leave the high-intensity directive enabled after the event is removed.
+
+### Existing pursuit compatibility
+
+Normal police pursuits must still work even when no dynamic event is active.
+
+The existing player infractions must continue to call the existing police logic.
+
+Existing escape rewards must remain intact.
+
+Existing busted/game-over behavior must remain intact.
+
+Do not modify unrelated police tuning or wanted thresholds.
+
+---
+
+# 6. Suspicious-activity visual implementation
+
+Create a dedicated visual for routine VCPD inspections.
+
+Use the existing vehicle factory:
+
+`createVehicleMesh()`
+
+Use the actual VCPD vehicle specification from `VEHICLE_CATALOG`.
+
+### Scene components
+
+Where appropriate, include:
+
+- A parked VCPD interceptor.
+- Visible red/blue police lightbar.
+- Subtle beacon or inspection-zone marker.
+- Optional small roadside cones.
+- Clear pull-over stopping area.
+
+Do not create a crude placeholder police vehicle.
+
+Do not create excessive point lights.
+
+Do not place the cruiser in the middle of a major traffic lane.
+
+The scene must be visually readable during day and night.
+
+### Collision integration
+
+The routine police cruiser must:
+
+- Publish a correct `ExternalVehicleFootprint`.
+- Participate in existing traffic avoidance.
+- Block the player vehicle appropriately.
+- Remain stationary during its inspection encounter.
+- Be removed correctly after completion, failure, expiration, cancellation, and disposal.
+
+Add its footprint through the existing `GameEngine.collectVehicleFootprints()` integration.
+
+Do not register permanent static world collision shapes for temporary event vehicles.
+
+The footprint and visual scene must have matching lifecycle ownership.
+
+---
+
+# 7. Dynamic police interaction rules
+
+Reuse the existing input architecture.
+
+Controls remain:
+
+- E — Dynamic event interaction.
+- F — Vehicle enter/exit.
+- Escape/P — Pause.
+- Existing driving and camera controls unchanged.
+
+### Routine inspection
+
+The player must be in a vehicle, stop near the correct designated point, and explicitly press E to cooperate.
+
+The inspection should progress only while the player remains stopped and inside the inspection area.
+
+Use a small configurable grace period for minor movement or physics drift.
+
+If the player intentionally leaves the area or accelerates away after accepting, fail the event and issue the configured infraction response.
+
+Do not trigger an infraction when merely ignoring an available inspection.
+
+### Patrol response and pursuit
+
+These should use the existing wanted-level state.
+
+They should not require pressing E to start while the player is being chased.
+
+When the existing wanted level satisfies the category trigger threshold, the dynamic encounter can activate automatically through its handler rules.
+
+The player cannot complete these encounters merely by driving near a police event marker.
+
+Completion requires the actual PoliceSystem wanted level to be cleared.
+
+### Event conflicts
+
+Do not allow incompatible simultaneous dynamic encounters.
+
+Ensure:
+
+- A routine vehicle inspection cannot begin during an active street race.
+- A routine inspection cannot begin during a civilian escort.
+- An inspection cannot overlap an active road incident.
+- Police response events do not replace the state of an already active event.
+- A high-intensity response may upgrade an active patrol-response objective rather than starting a duplicate event.
+- Existing mission and street activity gating continues to work.
+
+---
+
+# 8. Wanted levels, triggers, and spawn balancing
+
+Use the existing spawn director and the actual world snapshot.
+
+The `PoliceEncounterCategoryConfig` already contains:
+
+- `encounterStyle`
+- `triggerWantedStars`
+
+Inspect its current implementation before extending it.
+
+Suggested trigger thresholds:
+
+| Encounter | Wanted level |
+|---|---:|
+| Suspicious activity | 0 stars |
+| Patrol response | 1–2 stars |
+| High-intensity pursuit | 3–5 stars |
+
+Use actual spawn conditions:
+
+- `maxWantedStars` for routine checks.
+- `minWantedStars` and `maxWantedStars` for patrol response.
+- `minWantedStars` for high-intensity pursuit.
+
+All definitions must respect the normal dynamic event availability and active-event limits.
+
+### Spawn frequency
+
+Suggested balancing:
+
+| Parameter | Suggested value |
+|---|---:|
+| Suspicious checkpoint availability | 75–100 seconds |
+| Routine inspection duration | 3–5 seconds |
+| Routine inspection cooldown | 300–420 seconds |
+| Patrol-response availability | Triggered by wanted state |
+| High-intensity response availability | Triggered by wanted state |
+| Patrol response bonus | $100–$150 |
+| High-intensity evasion bonus | $150–$225 |
+| Clean routine inspection bonus | $100–$125 |
+
+Treat these as tuning targets.
+
+Do not change the global spawn interval in a way that floods the city with encounters.
+
+Do not generate patrol and pursuit events simultaneously for the same wanted episode.
+
+The existing maximum active dynamic event count must remain respected.
+
+---
+
+# 9. Rewards and existing escape rewards
+
+Use the existing event reward mechanism.
+
+All dynamic-event rewards must pass through:
+
+`ctx.complete(bonusMoney)`
+
+Do not modify the player's money directly from `PoliceEncounterSystem`.
+
+Do not bypass the existing reward deduplication system.
+
+### Avoid double-paying escape rewards
+
+The current GameEngine already grants a wanted-level escape bonus based on the number of stars cleared.
+
+Preserve that behavior.
+
+Dynamic police encounter rewards are additional, modest event-specific bonuses and must be clearly distinguished from the existing per-star escape reward.
+
+Do not duplicate the existing per-star payout inside the event handler.
+
+### No rewards for failure
+
+- An abandoned routine inspection pays $0.
+- A failed patrol response pays $0.
+- A busted high-intensity pursuit pays $0.
+- An expired event pays $0.
+- Cancellation pays $0.
+
+The existing busted/game-over flow remains unchanged.
+
+---
+
+# 10. Minimap and HUD integration
+
+Use the existing event projections and current police blips.
+
+### Minimap
+
+For suspicious-activity events:
+
+- Show the routine inspection checkpoint.
+- Use a distinct police checkpoint visual.
+- Keep the marker edge-clamped.
+- Remove it on cleanup.
+
+For patrol response and pursuit:
+
+- Prefer the existing active police vehicle blips to show actual police positions.
+- Do not show a misleading fixed event marker if it does not represent the real position of a police vehicle.
+- Do not duplicate police markers.
+- Ensure the existing red police blips continue to work.
+
+Add a suitable marker role only where necessary.
+
+Do not break:
+
+- Mission markers.
+- Road Incident markers.
+- Street Race markers.
+- Civilian Assistance markers.
+- Vice Tokens.
+- Speed Traps.
+- Drift Zones.
+
+### HUD
+
+Add a compact typed police encounter projection if required.
+
+The HUD should show:
+
+**Suspicious activity**
+
+- VCPD routine check title.
+- Pull-over instruction.
+- Inspection progress.
+- Clearance/failure status.
+
+**Patrol response**
+
+- Patrol response title.
+- Current wanted stars.
+- Escape objective.
+- Relevant dispatch status.
+
+**High-intensity pursuit**
+
+- HIGH-INTENSITY PURSUIT label.
+- Current wanted stars.
+- Active patrol count where useful.
+- Escape objective.
+
+Use a red/blue police visual identity that remains readable against the existing HUD.
+
+Do not overload the screen with huge permanent panels.
+
+Keep the dynamic event objective strip compatible with the existing mission, street race, road incident, and civilian assistance displays.
+
+When an event ends, all related HUD state and contextual prompts must clear immediately.
+
+---
+
+# 11. Audio integration
+
+Reuse the existing procedural `SoundEngine`.
+
+It already supports continuous police siren audio based on PoliceSystem siren proximity.
+
+Preserve that behavior.
+
+Add appropriate typed dynamic event audio cues if necessary:
+
+- Police checkpoint discovery.
+- Inspection accepted.
+- Inspection passed.
+- Suspicious stop refused.
+- Patrol dispatch.
+- High-intensity response.
+- Pursuit successfully evaded.
+
+Use procedural Web Audio only.
+
+Requirements:
+
+- Respect mute.
+- Respect effects volume.
+- Respect pause and audio suspension.
+- Avoid duplicate siren loops.
+- Avoid excessive radio or dispatch repetition.
+- Do not introduce copyrighted audio files.
+- Do not introduce external audio dependencies.
+- Dispose of temporary audio resources correctly.
+
+For active pursuits, the existing continuous siren system remains authoritative.
+
+Do not layer multiple identical siren loops on top of it.
+
+---
+
+# 12. Persistence and lifecycle safety
+
+Reuse the existing save structure:
+
+`SaveData.dynamicEvents`
+
+Do not create a new save key.
+
+Persist only event completion history, counts, and appropriate cooldown metadata through the existing adapter.
+
+Do not serialize:
+
+- Three.js police vehicles.
+- Temporary police checkpoint scene objects.
+- Police unit arrays.
+- Response mode objects.
+- Timers representing live encounters.
+- Vehicle footprint references.
+- Callbacks.
+
+### Required cleanup
+
+Every encounter must clean up on:
+
+- Completion.
+- Failure.
+- Expiration.
+- Cancellation.
+- New game.
+- Mission transition.
+- Busted outcome.
+- Wasted outcome.
+- Returning to title.
+- Engine disposal.
+
+Ensure:
+
+- Routine checkpoint cruiser is removed.
+- Temporary footprints disappear.
+- Response mode resets.
+- No stale minimap marker remains.
+- No stale HUD objective remains.
+- The existing wanted state is not accidentally cleared during event cleanup.
+- The normal PoliceSystem continues functioning after cleanup.
+
+Do not call `clearWanted()` as a generic event cleanup action. That method must only be used when the actual game design requires clearing wanted stars.
+
+---
+
+# 13. Performance and code quality
+
+The city already contains a substantial Three.js scene.
+
+Requirements:
+
+- Reuse existing vehicle geometry and model infrastructure.
+- Keep the number of temporary police vehicles bounded.
+- Do not allocate new materials every frame.
+- Do not perform unnecessary full-world searches every update.
+- Use existing delta time.
+- Avoid independent timers and loops.
+- Use deterministic event locations.
+- Avoid memory leaks.
+- Avoid duplicate police dispatches.
+- Avoid unbounded event history.
+- Do not expose private arrays from `PoliceSystem`.
+- Keep the new system strongly typed.
+- Avoid unnecessary `any`.
+- Keep changes scoped to police encounters.
+
+Do not rewrite the existing pursuit algorithm.
+
+Only make the smallest justified changes to `PoliceSystem` needed for dynamic response modes and public telemetry.
+
+---
+
+# 14. Automated tests
+
+Add meaningful deterministic tests using the existing testing framework.
+
+### Definitions and location validation
+
+- Exactly 15 police encounter definitions.
+- Three definitions per district.
+- Every district contains all three encounter styles.
+- Correct district IDs.
+- `getDistrictAt()` matches each location.
+- Coordinates are finite.
+- All event positions are inside playable bounds.
+- Routine police checkpoint positions have collision clearance.
+- No duplicate IDs.
+- No invalid reward/timing values.
+- No overlap with existing dynamic event locations.
+- Wanted thresholds are valid.
+
+### Suspicious activity
+
+- Available inspection can be discovered.
+- Passing through without interaction does not activate it.
+- High vehicle speed prevents acceptance.
+- On-foot interaction is rejected when a vehicle is required.
+- E while stopped and in range accepts.
+- Leaving the checkpoint after acceptance fails after the configured grace period.
+- An accepted stop that is abandoned reports the appropriate infraction.
+- Ignoring an unaccepted event never reports an infraction.
+- Successful inspection rewards once.
+- Failed inspection pays nothing.
+- Cruiser and footprint cleanup works.
+
+### Patrol response
+
+- Patrol response is eligible at the configured wanted thresholds.
+- It is not eligible when wanted stars are below threshold.
+- It reuses existing police patrol units.
+- It does not create duplicate police vehicles.
+- The HUD displays the appropriate response.
+- It completes when the existing wanted level reaches zero.
+- Failure and cancellation pay no event reward.
+- Existing per-star escape rewards remain unchanged.
+
+### High-intensity pursuit
+
+- High-intensity response requires the correct wanted threshold.
+- Existing PoliceSystem units are reused.
+- Response mode changes only while the event is active.
+- The response mode increases pressure in the intended bounded way.
+- It respects the existing maximum police vehicle count.
+- AI positions and headings remain finite.
+- No police vehicles teleport.
+- Existing pursuit and bust behavior remains functional.
+- Response mode resets after completion/failure/cancellation.
+- Successful escape completes the event exactly once.
+
+### Lifecycle and persistence
+
+- Pause freezes all event progression.
+- New game resets dynamic response mode.
+- Mission cancellation cleans up active police encounters.
+- Busted outcome cleans up active encounter state.
+- Wasted outcome cleans up active encounter state.
+- Save/load preserves completion history and cooldowns.
+- Legacy saves continue to work.
+- Event cleanup does not clear wanted stars unexpectedly.
+- Existing Road Incident, Street Race, and Civilian Assistance tests remain unchanged and pass.
+
+Do not delete, weaken, or skip existing tests.
+
+---
+
+# 15. Browser and gameplay verification
+
+Interactive browser QA is mandatory when the environment supports it.
+
+Use the existing development server and Playwright/headless Chromium tooling.
+
+Test the following:
+
+### General
+
+1. Title screen loads normally.
+2. Free Roam begins correctly.
+3. Normal police system works without dynamic encounters.
+4. Existing police sirens work.
+5. Existing police minimap blips work.
+6. Existing vehicle controls remain unchanged.
+
+### Suspicious activity
+
+7. Routine inspection checkpoint appears in a valid district.
+8. Police cruiser is positioned safely.
+9. Approaching at high speed does not accept the stop.
+10. Slowing down and pressing E accepts it.
+11. Inspection progress works.
+12. Remaining stopped completes the inspection.
+13. Reward is credited exactly once.
+14. Driving away after acceptance triggers the correct failure response.
+15. Passing without accepting never creates wanted heat.
+16. Checkpoint vehicle, marker, and footprint clean up correctly.
+
+### Patrol response
+
+17. Trigger a real existing infraction.
+18. Confirm wanted stars increase.
+19. Confirm existing PoliceSystem spawns its patrol units.
+20. Confirm the dispatch event activates.
+21. Confirm the patrol-response HUD.
+22. Verify the existing pursuit AI remains functional.
+23. Successfully evade and clear wanted stars.
+24. Verify dynamic event reward and existing escape reward are each applied correctly.
+
+### High-intensity pursuit
+
+25. Reach at least three wanted stars.
+26. Confirm high-intensity response activates.
+27. Confirm the temporary response directive changes police behavior.
+28. Confirm existing units remain bounded by their maximum count.
+29. Confirm police vehicles move and intercept without teleporting.
+30. Verify the pursuit can still be escaped.
+31. Verify successful escape completes the dynamic event.
+32. Test a separate busted outcome.
+33. Verify no reward is issued for a busted pursuit.
+34. Verify temporary response mode is reset.
+
+### Regression
+
+35. Test pause/resume.
+36. Test mission transition.
+37. Test save/load.
+38. Test new game.
+39. Test one road incident.
+40. Test one street race.
+41. Test one civilian assistance encounter.
+42. Verify all temporary police vehicles, markers, and HUD components clean up.
+43. Verify no browser console or page errors.
+
+Test at least one daytime and one nighttime scene.
+
+Test a suitable desktop layout and ensure the HUD does not overlap other event strips.
+
+If interactive browser testing is unavailable, explicitly state the limitation.
+
+Do not claim gameplay verification based only on HTTP 200, unit tests, or a production build.
+
+---
+
+# 16. Strict boundaries
+
+Do not implement:
+
+- New story missions.
+- New districts.
+- New player vehicles.
+- Online multiplayer.
+- Police career mode.
+- A separate wanted-level system.
+- A separate police pursuit engine.
+- Unlimited police backup.
+- Teleporting police units.
+- Unavoidable roadblocks.
+- Arbitrary wanted-star changes on event discovery.
+- Changes to unrelated vehicle physics.
+- Changes to normal traffic behavior unless strictly required.
+- New save keys.
+- Placeholder police encounters without gameplay.
+
+Preserve all previous work:
+
+- Phase 2D — District architecture.
+- Phase 2E — World details and collisions.
+- Phase 2F — Vehicle condition and upgrades.
+- Phase 2G-1 — Vice Tokens.
+- Phase 2G-2 — Speed Traps and Drift Zones.
+- Phase 2G-3A — Dynamic Event Framework.
+- Phase 2G-3B — Road Incidents.
+- Phase 2G-3C — Street Racing.
+- Phase 2G-3D — Civilian Assistance.
+
+Do not rewrite previously working systems.
+
+---
+
+# 17. Final completion report
+
+When finished, provide:
+
+1. Police encounter architecture.
+2. Number of event definitions and district coverage.
+3. How suspicious-activity inspections work.
+4. How patrol responses work.
+5. How high-intensity pursuits work.
+6. How PoliceSystem was extended.
+7. How wanted stars and escape mechanics remain authoritative.
+8. How police vehicles and footprints are reused.
+9. How the temporary response mode works and resets.
+10. HUD and minimap changes.
+11. Audio changes.
+12. Reward balancing.
+13. Save compatibility.
+14. Files created.
+15. Existing files modified.
+16. Exact automated test results.
+17. TypeScript/lint results.
+18. Production build results.
+19. Browser gameplay checks actually performed.
+20. Remaining limitations or known bugs.
+
+**Completion criteria:** Phase 2G-3E is complete only when all three police encounter styles work as real gameplay, the routine inspection is interactive, wanted-driven patrol responses reuse the existing police system, high-intensity pursuits create a meaningful but fair escalation, rewards are correctly deduplicated, and all temporary state cleans up without breaking existing police behavior.
+
+Implement Phase 2G-3E only.
+
+Do not begin unrelated new game systems until this phase is complete and verified.

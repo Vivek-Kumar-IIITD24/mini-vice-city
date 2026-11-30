@@ -18,6 +18,18 @@ import {
   getVehicleCollisionExtents,
 } from '../world/worldCollision';
 
+export type PoliceResponseMode = 'standard' | 'high_intensity';
+
+export interface PolicePursuitTelemetry {
+  readonly activeUnitCount: number;
+  readonly maxUnitCount: number;
+  readonly wantedStars: number;
+  readonly escaping: boolean;
+  readonly escapeRatio: number;
+  readonly nearestUnitDistance: number;
+  readonly responseMode: PoliceResponseMode;
+}
+
 export interface WantedState {
   stars: number; // 0..5
   heat: number; // accumulates toward next star
@@ -160,6 +172,8 @@ export class PoliceSystem {
 
   private units: PoliceUnit[] = [];
   private lightFlashTime = 0;
+  private responseMode: PoliceResponseMode = 'standard';
+  private lastNearestUnitDist = Infinity;
 
   constructor(contactShadowMap: THREE.Texture, maxUnits: number = 4) {
     const spec = VEHICLE_CATALOG.vcpd_interceptor;
@@ -180,6 +194,46 @@ export class PoliceSystem {
     }
   }
 
+  public getActiveUnitCount(): number {
+    let count = 0;
+    for (let i = 0; i < this.units.length; i++) {
+      if (this.units[i].active) count += 1;
+    }
+    return count;
+  }
+
+  public getMaxUnitCount(): number {
+    return this.units.length;
+  }
+
+  public getResponseMode(): PoliceResponseMode {
+    return this.responseMode;
+  }
+
+  public setDynamicResponseMode(mode: PoliceResponseMode): void {
+    this.responseMode = mode === 'high_intensity' ? 'high_intensity' : 'standard';
+  }
+
+  public resetDynamicResponseMode(): void {
+    this.responseMode = 'standard';
+  }
+
+  public getPursuitTelemetry(): PolicePursuitTelemetry {
+    const escapeRatio =
+      this.wanted.escapeDuration > 0
+        ? clamp(this.wanted.escapeTimer / this.wanted.escapeDuration, 0, 1)
+        : 0;
+    return {
+      activeUnitCount: this.getActiveUnitCount(),
+      maxUnitCount: this.units.length,
+      wantedStars: this.wanted.stars,
+      escaping: this.wanted.escaping,
+      escapeRatio,
+      nearestUnitDistance: this.lastNearestUnitDist,
+      responseMode: this.responseMode,
+    };
+  }
+
   public reportInfraction(heatDelta: number, minStars = 0): number {
     const prevStars = this.wanted.stars;
     this.wanted = addWantedHeat(this.wanted, heatDelta, minStars);
@@ -189,6 +243,7 @@ export class PoliceSystem {
   public clearWanted(): void {
     this.wanted = createInitialWantedState();
     this.closestSirenProximity = 0;
+    this.lastNearestUnitDist = Infinity;
     for (const u of this.units) {
       u.active = false;
       u.rig.root.visible = false;
@@ -242,9 +297,17 @@ export class PoliceSystem {
     const dt = Math.min(params.dt, 0.05);
     this.lightFlashTime += dt * 11;
 
-    // Desired active cruisers scales with stars (1 star -> 1 patrol, 2 -> 2, 3 -> 3, 4-5 -> 4)
+    const highIntensityActive =
+      this.responseMode === 'high_intensity' && this.wanted.stars >= 3;
+
+    // Desired active cruisers scales with stars (1->1, 2->2, 3->3, 4-5->4; high-intensity adds +1 capped strictly by pool size)
     const desiredCount =
-      this.wanted.stars === 0 ? 0 : Math.min(this.units.length, Math.max(1, this.wanted.stars));
+      this.wanted.stars === 0
+        ? 0
+        : Math.min(
+            this.units.length,
+            Math.max(1, this.wanted.stars + (highIntensityActive ? 1 : 0)),
+          );
 
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i];
@@ -278,7 +341,9 @@ export class PoliceSystem {
     let nearestDist = 999;
 
     const redOn = Math.sin(this.lightFlashTime) > 0;
-    const maxChaseSpeed = 16 + this.wanted.stars * 3.8; // scales smoothly from 19.8 up to 35 m/s
+    // Bounded pursuit pressure boost during high-intensity directive (still fair and escapable)
+    const maxChaseSpeed =
+      16 + this.wanted.stars * 3.8 + (highIntensityActive ? 2.2 : 0);
 
     for (let i = 0; i < this.units.length; i++) {
       const u = this.units[i];
@@ -289,19 +354,35 @@ export class PoliceSystem {
       if (dToPlayer < 48) spotted = true;
       if (dToPlayer < 7.2 && Math.abs(params.playerSpeed) < 3.2) cornered = true;
 
-      // Aggressive lead interception at 3+ stars, direct pursuit at 1-2 stars
-      const leadDist = this.wanted.stars >= 3 ? clamp(dToPlayer * 0.25, 0, 14) : 0;
-      const flankOffset = dToPlayer < 22 ? u.flankSide * 3.2 : 0;
+      // Aggressive lead interception at 3+ stars, tightened further in high-intensity mode
+      const leadDist = highIntensityActive
+        ? clamp(dToPlayer * 0.34, 0, 18)
+        : this.wanted.stars >= 3
+          ? clamp(dToPlayer * 0.25, 0, 14)
+          : 0;
+      const flankOffset = highIntensityActive
+        ? dToPlayer < 28
+          ? u.flankSide * 3.8
+          : 0
+        : dToPlayer < 22
+          ? u.flankSide * 3.2
+          : 0;
       const targetX =
         params.playerX - Math.sin(params.playerHeading) * leadDist + Math.cos(params.playerHeading) * flankOffset;
       const targetZ =
         params.playerZ - Math.cos(params.playerHeading) * leadDist - Math.sin(params.playerHeading) * flankOffset;
 
       const desiredHeading = Math.atan2(-(targetX - u.x), -(targetZ - u.z));
-      u.heading = dampAngle(u.heading, desiredHeading, 3.8 + this.wanted.stars * 0.35, dt);
+      const turnLambda = highIntensityActive
+        ? 4.4 + this.wanted.stars * 0.42
+        : 3.8 + this.wanted.stars * 0.35;
+      u.heading = dampAngle(u.heading, desiredHeading, turnLambda, dt);
 
-      const targetSpeed = dToPlayer < 9 ? Math.max(8, Math.abs(params.playerSpeed) + 2) : maxChaseSpeed;
-      u.speed += (targetSpeed - u.speed) * (1 - Math.exp(-3.4 * dt));
+      const targetSpeed =
+        dToPlayer < 9
+          ? Math.max(8, Math.abs(params.playerSpeed) + (highIntensityActive ? 3.0 : 2.0))
+          : maxChaseSpeed;
+      u.speed += (targetSpeed - u.speed) * (1 - Math.exp(-(highIntensityActive ? 4.0 : 3.4) * dt));
 
       const fx = -Math.sin(u.heading);
       const fz = -Math.cos(u.heading);
@@ -384,6 +465,7 @@ export class PoliceSystem {
         0.08 + params.nightFactor * 0.25;
     }
 
+    this.lastNearestUnitDist = nearestDist < 999 ? nearestDist : Infinity;
     this.closestSirenProximity =
       this.wanted.stars > 0 ? clamp(1 - nearestDist / 85, 0.12, 1) : 0;
 
@@ -400,6 +482,7 @@ export class PoliceSystem {
   }
 
   public dispose(): void {
+    this.resetDynamicResponseMode();
     for (const u of this.units) u.rig.dispose();
   }
 }

@@ -220,6 +220,134 @@ export function GameHud({
             );
           }
 
+          const pe = ev.policeEncounter;
+          if (pe) {
+            const isRoutine = pe.style === 'suspicious_activity';
+            const isHighIntensity = pe.stage === 'high_intensity';
+            const borderClass = isRoutine
+              ? 'border-sky-400'
+              : isHighIntensity
+                ? 'border-rose-500'
+                : 'border-blue-400';
+            const titleLabel = isRoutine
+              ? 'VCPD ROUTINE CHECK'
+              : isHighIntensity
+                ? 'HIGH-INTENSITY PURSUIT'
+                : 'VCPD DISPATCH';
+            const titleColor = isRoutine
+              ? 'text-sky-300'
+              : isHighIntensity
+                ? 'text-rose-400'
+                : 'text-blue-300';
+
+            return (
+              <div
+                className={`border-l-[3px] ${borderClass} px-3.5 py-2.5 min-w-[290px] max-w-[390px]`}
+                style={{
+                  backgroundColor: 'rgba(9, 12, 22, 0.9)',
+                  boxShadow: isHighIntensity
+                    ? 'inset 2px 0 0 rgba(59, 130, 246, 0.7)'
+                    : undefined,
+                }}
+                aria-label={`${titleLabel}: ${ev.name}`}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span
+                      className={`inline-block w-2 h-2 shrink-0 ${
+                        isHighIntensity ? 'bg-rose-500' : 'bg-blue-400'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span
+                      className={`font-display text-[10px] font-bold uppercase tracking-[0.16em] truncate ${titleColor}`}
+                    >
+                      {titleLabel}
+                    </span>
+                  </div>
+                  {isRoutine ? (
+                    <span className="shrink-0 text-[11px] font-semibold tabular-nums text-sky-200">
+                      {pe.inspectionRemainingSec !== null
+                        ? `${pe.inspectionRemainingSec.toFixed(1)}s`
+                        : ''}
+                    </span>
+                  ) : (
+                    <div className="flex items-center gap-2 shrink-0 text-[10px] font-display font-bold uppercase tracking-[0.12em] tabular-nums">
+                      <span className="text-amber-300">{pe.wantedStars}★</span>
+                      <span className="text-blue-200">
+                        UNITS {pe.activePoliceUnits}/{pe.maxPoliceUnits}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {isRoutine && pe.inspectionProgress01 !== null && (
+                  <div className="mt-1.5">
+                    {pe.checkpointLabel && (
+                      <div className="text-[10px] uppercase tracking-[0.1em] text-stone-300 mb-1">
+                        {pe.checkpointLabel}
+                      </div>
+                    )}
+                    <div className="w-full h-1.5 bg-stone-800/95 overflow-hidden">
+                      <div
+                        className="h-full bg-sky-400 transition-all duration-100"
+                        style={{
+                          width: `${Math.round(pe.inspectionProgress01 * 100)}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {isRoutine && pe.graceRemainingSec !== null && (
+                  <div className="mt-1.5 px-2 py-1 border border-rose-500/60 bg-rose-950/60 text-[10px] font-display font-bold uppercase tracking-[0.12em] text-rose-300 tabular-nums">
+                    HOLD POSITION — DO NOT FLEE ({pe.graceRemainingSec}s)
+                  </div>
+                )}
+
+                {!isRoutine && (
+                  <div className="mt-1.5 flex items-center justify-between gap-2 text-[10px] font-display font-bold uppercase tracking-[0.12em]">
+                    <span
+                      className={
+                        pe.escaping
+                          ? 'text-sky-300'
+                          : isHighIntensity
+                            ? 'text-rose-300'
+                            : 'text-blue-200'
+                      }
+                    >
+                      {pe.escaping
+                        ? 'BREAKING LINE OF SIGHT'
+                        : isHighIntensity
+                          ? 'EMERGENCY INTERCEPT ACTIVE'
+                          : 'PATROL UNITS RESPONDING'}
+                    </span>
+                    {pe.escaping && (
+                      <span className="tabular-nums text-sky-300">
+                        {Math.round(pe.escapeRatio * 100)}%
+                      </span>
+                    )}
+                  </div>
+                )}
+
+                {!isRoutine && pe.escaping && (
+                  <div className="w-full h-1 bg-stone-800/95 mt-1 overflow-hidden">
+                    <div
+                      className="h-full bg-sky-400"
+                      style={{ width: `${Math.round(pe.escapeRatio * 100)}%` }}
+                    />
+                  </div>
+                )}
+
+                {ev.objectiveText && (
+                  <p className="mt-1 text-[11px] text-stone-100 leading-snug">
+                    {ev.objectiveText}
+                  </p>
+                )}
+              </div>
+            );
+          }
+
           return (
             <div
               className="border-l-[3px] border-orange-500 px-3.5 py-2"

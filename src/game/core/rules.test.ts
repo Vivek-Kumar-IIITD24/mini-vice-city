@@ -378,24 +378,38 @@ import {
   DynamicEventState,
   DynamicEventWorldSnapshot,
   MAX_PERSISTED_EVENT_RECORDS,
+  POLICE_CHECKPOINT_ACCEPT_MAX_SPEED_MS,
+  POLICE_CHECKPOINT_GRACE_PERIOD_SEC,
+  POLICE_CHECKPOINT_INSPECTION_DURATION_SEC,
+  POLICE_ENCOUNTERS,
+  POLICE_ENCOUNTER_REWARDS,
+  POLICE_PATROL_TO_PURSUIT_UPGRADE_BONUS,
+  PoliceEncounterSystem,
   ROAD_INCIDENTS,
   RoadIncidentSystem,
   STREET_RACES,
   StreetRaceSystem,
   advanceRaceCheckpointProgress,
+  buildPoliceCheckpointLayout,
   buildRoadIncidentSceneLayout,
   buildStreetRaceGridLayout,
   buildStreetRaceRivalTemplates,
   canTransitionEventState,
   createDefaultDynamicEventsSaveData,
   disposeCivilianAssistanceSharedResources,
+  disposePoliceEncounterSharedResources,
   disposeRoadIncidentSharedResources,
   disposeStreetRaceSharedResources,
   distanceToStreetRaceRoute,
+  doesCivilianAssistanceOverlapPoint,
+  doesPointOverlapPoliceCheckpoint,
+  doesPointOverlapStreetRace,
   evaluateCivilianAssistanceAcceptPrompt,
   evaluateCivilianAssistanceDropoffPrompt,
   evaluateStreetRacePrompt,
+  evaluateSuspiciousCheckPrompt,
   getCivilianAssistanceConfig,
+  getPoliceEncounterConfig,
   getRoadIncidentConfig,
   getRoadIncidentInteractionPoint,
   getStreetRaceConfig,
@@ -405,6 +419,7 @@ import {
   rankStreetRacers,
   sanitizeDynamicEventsSaveData,
   stepRescueNpcNavigation,
+  stepRoutineInspection,
 } from '../events';
 import {
   DistrictId,
@@ -9889,6 +9904,975 @@ test('Phase 2G-3D: Civilian Escort drives via vehicle physics, exposes footprint
   disposeCivilianAssistanceSharedResources();
   world.dispose();
 });
+
+// =============================================================================
+// PHASE 2G-3E — DYNAMIC POLICE ENCOUNTERS, PATROL RESPONSE & PURSUITS
+// =============================================================================
+
+test('Phase 2G-3E: Police Encounter definitions cover all 5 districts x 3 styles with valid world clearance and zero overlap', () => {
+  assert.equal(POLICE_ENCOUNTERS.length, 15, 'Expected exactly 15 police encounter definitions');
+
+  const tex = createMockTextures();
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, tex);
+
+  const ids = new Set<string>();
+  const byDistrict = new Map<DistrictId, Set<string>>();
+  const allDistricts: DistrictId[] = [
+    DistrictId.OceanDrive,
+    DistrictId.Downtown,
+    DistrictId.Residential,
+    DistrictId.Harbour,
+    DistrictId.Entertainment,
+  ];
+  for (const d of allDistricts) byDistrict.set(d, new Set());
+
+  const starterSpawns = [
+    { x: 90.4, z: 46.5 },
+    { x: 25.5, z: -20 },
+    { x: 91.5, z: 84 },
+    { x: -88, z: 62 },
+  ];
+
+  for (const def of POLICE_ENCOUNTERS) {
+    assert.equal(def.category, DynamicEventCategory.PoliceEncounter);
+    assert.ok(!ids.has(def.id), `Duplicate police encounter ID: ${def.id}`);
+    ids.add(def.id);
+
+    assert.ok(Number.isFinite(def.position.x) && Number.isFinite(def.position.z));
+    assert.ok(
+      def.position.x >= -130 && def.position.x <= 130 && def.position.z >= -130 && def.position.z <= 130,
+      `${def.id} outside playable island bounds`,
+    );
+    assert.equal(
+      getDistrictAt(def.position.x, def.position.z),
+      def.district,
+      `${def.id} district mismatch at (${def.position.x}, ${def.position.z})`,
+    );
+    assert.ok(def.reward.money >= 100 && def.reward.money <= 225, `${def.id} reward out of balanced range`);
+    assert.ok(def.availableDurationSec > 0 && def.cooldownSec > 0);
+
+    const cfg = getPoliceEncounterConfig(def);
+    byDistrict.get(def.district)!.add(cfg.encounterStyle);
+
+    if (cfg.encounterStyle === 'suspicious_activity') {
+      assert.equal(cfg.triggerWantedStars, 0);
+      assert.equal(cfg.maxWantedStars, 0);
+      assert.equal(def.spawnConditions?.maxWantedStars, 0);
+      assert.ok(def.availableDurationSec >= 75 && def.availableDurationSec <= 105);
+      assert.ok(cfg.inspectionDurationSec >= 3 && cfg.inspectionDurationSec <= 5);
+      assert.ok(def.cooldownSec >= 300 && def.cooldownSec <= 420);
+
+      // Routine checkpoint cruiser and pull-over stop must have world collision clearance
+      const cpLayout = buildPoliceCheckpointLayout(def);
+      const cruiserCol = world.collision.resolveCircle(
+        cpLayout.cruiserPos.x,
+        cpLayout.cruiserPos.z,
+        1.5,
+        COLLISION_MASK.DRIVABLE_VEHICLE,
+      );
+      assert.equal(
+        cruiserCol.hit,
+        false,
+        `${def.id} cruiser at (${cpLayout.cruiserPos.x.toFixed(1)}, ${cpLayout.cruiserPos.z.toFixed(1)}) hits world geometry`,
+      );
+      const stopCol = world.collision.resolveCircle(
+        cpLayout.stopPos.x,
+        cpLayout.stopPos.z,
+        1.8,
+        COLLISION_MASK.DRIVABLE_VEHICLE,
+      );
+      assert.equal(
+        stopCol.hit,
+        false,
+        `${def.id} pull-over stop at (${cpLayout.stopPos.x.toFixed(1)}, ${cpLayout.stopPos.z.toFixed(1)}) hits world geometry`,
+      );
+    } else if (cfg.encounterStyle === 'patrol_response') {
+      assert.equal(cfg.triggerWantedStars, 1);
+      assert.equal(cfg.maxWantedStars, 2);
+      assert.equal(def.spawnConditions?.minWantedStars, 1);
+      assert.equal(def.spawnConditions?.maxWantedStars, 2);
+    } else if (cfg.encounterStyle === 'pursuit') {
+      assert.equal(cfg.triggerWantedStars, 3);
+      assert.equal(cfg.maxWantedStars, 5);
+      assert.equal(def.spawnConditions?.minWantedStars, 3);
+      assert.equal(def.spawnConditions?.requireInVehicle, true);
+    }
+
+    // Check zero overlap with Vice Tokens
+    for (const token of VICE_TOKENS) {
+      const d = Math.hypot(def.position.x - token.x, def.position.z - token.z);
+      assert.ok(d >= 9, `${def.id} overlaps Vice Token ${token.id} (${d.toFixed(1)}m)`);
+    }
+
+    // Check zero overlap with Speed Traps and Drift Zones
+    for (const act of STREET_ACTIVITIES) {
+      const d = Math.hypot(def.position.x - act.x, def.position.z - act.z);
+      assert.ok(d >= 9, `${def.id} overlaps street activity ${act.id} (${d.toFixed(1)}m)`);
+    }
+
+    // Check zero overlap with Road Incidents
+    for (const inc of ROAD_INCIDENTS) {
+      const d = Math.hypot(def.position.x - inc.position.x, def.position.z - inc.position.z);
+      assert.ok(d >= 10, `${def.id} overlaps road incident ${inc.id} (${d.toFixed(1)}m)`);
+    }
+
+    // Check zero overlap with Street Race start lines & checkpoints
+    for (const race of STREET_RACES) {
+      assert.equal(
+        doesPointOverlapStreetRace(race, def.position.x, def.position.z, 7.5),
+        false,
+        `${def.id} overlaps street race ${race.id}`,
+      );
+    }
+
+    // Check zero overlap with Civilian Assistance pickup/dropoff/escort
+    for (const ca of CIVILIAN_ASSISTANCE_EVENTS) {
+      assert.equal(
+        doesCivilianAssistanceOverlapPoint(ca, def.position.x, def.position.z, 7.5),
+        false,
+        `${def.id} overlaps civilian assistance ${ca.id}`,
+      );
+    }
+
+    // Check zero overlap with starter vehicle spawns
+    for (const sp of starterSpawns) {
+      const d = Math.hypot(def.position.x - sp.x, def.position.z - sp.z);
+      assert.ok(d >= 8, `${def.id} overlaps starter vehicle spawn (${d.toFixed(1)}m)`);
+    }
+
+    // Check zero overlap between police encounters themselves
+    for (const other of POLICE_ENCOUNTERS) {
+      if (other.id === def.id) continue;
+      const d = Math.hypot(def.position.x - other.position.x, def.position.z - other.position.z);
+      assert.ok(d >= 12, `${def.id} too close to ${other.id} (${d.toFixed(1)}m)`);
+    }
+  }
+
+  for (const d of allDistricts) {
+    const styles = byDistrict.get(d)!;
+    assert.equal(styles.size, 3, `District ${d} must have all 3 police encounter styles`);
+    assert.ok(styles.has('suspicious_activity'));
+    assert.ok(styles.has('patrol_response'));
+    assert.ok(styles.has('pursuit'));
+  }
+
+  world.dispose();
+});
+
+test('Phase 2G-3E: Suspicious Activity routine check requires stopped vehicle + [E], rewards once on compliance, never penalizes pass-by, and reports infraction on accepted flee', () => {
+  const tex = createMockTextures();
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, tex);
+
+  let rewardTotal = 0;
+  let rewardGrants = 0;
+  const infractions: Array<{ heatDelta: number; minStars: number }> = [];
+  const audioCues: string[] = [];
+
+  const policeEncounters = new PoliceEncounterSystem({
+    contactShadowMap: tex.contactShadowMap,
+    worldCollision: world.collision,
+    headless: true,
+    onReportInfraction: (heatDelta, minStars) => {
+      infractions.push({ heatDelta, minStars });
+      return minStars;
+    },
+    onSetResponseMode: () => {},
+    onResetResponseMode: () => {},
+  });
+
+  const mgr = new DynamicEventManager({
+    hostBridge: {
+      grantReward: (amt) => {
+        rewardTotal += amt;
+        rewardGrants += 1;
+        return true;
+      },
+      pushNotification: () => {},
+      playAudio: (cue) => {
+        audioCues.push(cue);
+      },
+    },
+  });
+  mgr.registerCategoryHandler(DynamicEventCategory.PoliceEncounter, policeEncounters.createHandler());
+  mgr.registerEvents(POLICE_ENCOUNTERS);
+
+  const oceanCheck = POLICE_ENCOUNTERS.find((e) => e.id === 'police_suspicious_ocean')!;
+  const cpLayout = buildPoliceCheckpointLayout(oceanCheck);
+
+  assert.equal(mgr.makeEventAvailable(oceanCheck.id), true);
+  assert.equal(policeEncounters.getLiveCheckpointCount(), 1);
+  assert.equal(policeEncounters.getVehicleFootprints().length, 1);
+
+  // Verify dedicated police_checkpoint minimap blip
+  const blips = policeEncounters.getMinimapBlipsForEvent(mgr.getEventInstance(oceanCheck.id)!);
+  assert.equal(blips.length, 1);
+  assert.equal(blips[0].markerRole, 'police_checkpoint');
+
+  const snap: DynamicEventWorldSnapshot = {
+    dt: 0.05,
+    gameState: GameState.Playing,
+    playerX: cpLayout.stopPos.x,
+    playerZ: cpLayout.stopPos.z,
+    playerHeading: 0,
+    playerHealth: 100,
+    inVehicle: true,
+    vehicleSpecId: 'veloce_gt',
+    vehicleSpeedMs: 14.0,
+    vehicleCondition: 100,
+    district: oceanCheck.district,
+    wantedStars: 0,
+    timeHours: 14,
+    weather: WeatherType.Clear,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+    actionJustPressed: false,
+  };
+
+  // 1. Passing through without pressing [E] never activates & never reports an infraction
+  mgr.update(snap);
+  assert.equal(mgr.getEventInstance(oceanCheck.id)?.state, DynamicEventState.Available);
+  assert.equal(infractions.length, 0);
+
+  // 2. Pressing [E] at high speed is rejected
+  snap.actionJustPressed = true;
+  snap.vehicleSpeedMs = POLICE_CHECKPOINT_ACCEPT_MAX_SPEED_MS + 4;
+  mgr.update(snap);
+  assert.equal(mgr.getEventInstance(oceanCheck.id)?.state, DynamicEventState.Available);
+  assert.equal(infractions.length, 0);
+
+  // 3. Pressing [E] on foot is rejected
+  snap.inVehicle = false;
+  snap.vehicleSpeedMs = 0;
+  mgr.update(snap);
+  assert.equal(mgr.getEventInstance(oceanCheck.id)?.state, DynamicEventState.Available);
+  assert.equal(infractions.length, 0);
+
+  // 4. Stopped in vehicle inside zone + pressing [E] accepts
+  snap.inVehicle = true;
+  snap.vehicleSpeedMs = 0.2;
+  snap.actionJustPressed = true;
+  mgr.update(snap);
+  snap.actionJustPressed = false;
+  assert.equal(mgr.getEventInstance(oceanCheck.id)?.state, DynamicEventState.Active);
+
+  // HUD enrichment shows inspection state
+  const activeHud = policeEncounters.enrichHudSummary(mgr.getActiveHudSummary());
+  assert.equal(activeHud?.policeEncounter?.style, 'suspicious_activity');
+  assert.equal(activeHud?.policeEncounter?.stage, 'inspecting');
+
+  // Step full inspection duration while stopped -> completes & rewards once
+  const steps = Math.ceil(POLICE_CHECKPOINT_INSPECTION_DURATION_SEC / 0.05) + 4;
+  for (let i = 0; i < steps; i++) {
+    mgr.update(snap);
+    if (mgr.getActiveEvent() === null) break;
+  }
+
+  assert.equal(mgr.getEventInstance(oceanCheck.id)?.completionCount, 1);
+  assert.equal(rewardTotal, POLICE_ENCOUNTER_REWARDS.suspicious_activity);
+  assert.equal(rewardGrants, 1);
+  assert.equal(infractions.length, 0);
+  assert.equal(policeEncounters.getLiveCheckpointCount(), 0);
+  assert.equal(policeEncounters.getVehicleFootprints().length, 0);
+  assert.ok(audioCues.includes('police_checkpoint_clear'));
+
+  // 5. Accept a second checkpoint and abandon by driving away -> fails after grace period, reports infraction, pays $0
+  const downtownCheck = POLICE_ENCOUNTERS.find((e) => e.id === 'police_suspicious_downtown')!;
+  const dtLayout = buildPoliceCheckpointLayout(downtownCheck);
+  assert.equal(mgr.makeEventAvailable(downtownCheck.id), true);
+
+  snap.district = downtownCheck.district;
+  snap.playerX = dtLayout.stopPos.x;
+  snap.playerZ = dtLayout.stopPos.z;
+  snap.vehicleSpeedMs = 0;
+  snap.actionJustPressed = true;
+  mgr.update(snap);
+  snap.actionJustPressed = false;
+  assert.equal(mgr.getEventInstance(downtownCheck.id)?.state, DynamicEventState.Active);
+
+  // Drift just outside stay radius -> grace period ticks down before failing
+  snap.playerX = dtLayout.stopPos.x + 12;
+  snap.vehicleSpeedMs = 8.0;
+  mgr.update(snap);
+  assert.equal(
+    mgr.getEventInstance(downtownCheck.id)?.state,
+    DynamicEventState.Active,
+    'Grace period should absorb brief movement before failing',
+  );
+  assert.equal(infractions.length, 0);
+
+  const graceSteps = Math.ceil(POLICE_CHECKPOINT_GRACE_PERIOD_SEC / 0.05) + 4;
+  for (let i = 0; i < graceSteps; i++) {
+    mgr.update(snap);
+    if (mgr.getActiveEvent() === null) break;
+  }
+
+  assert.equal(mgr.getActiveEvent(), null);
+  assert.equal(infractions.length, 1, 'Abandoning accepted stop must report infraction');
+  assert.ok(infractions[0].heatDelta > 0 && infractions[0].minStars >= 1);
+  assert.equal(rewardTotal, POLICE_ENCOUNTER_REWARDS.suspicious_activity, 'Failed stop must pay $0');
+  assert.equal(policeEncounters.getLiveCheckpointCount(), 0);
+  assert.equal(policeEncounters.getVehicleFootprints().length, 0);
+
+  // Pure helper unit assertions
+  const evalOffFoot = evaluateSuspiciousCheckPrompt({
+    distanceToStop: 2,
+    interactionDistance: 7.5,
+    acceptMaxSpeedMs: 2.8,
+    inVehicle: false,
+    vehicleSpeedMs: 0,
+    wantedStars: 0,
+    hasLineOfSight: true,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+  });
+  assert.equal(evalOffFoot.canAccept, false);
+
+  const fastFleeRes = stepRoutineInspection({
+    playerX: dtLayout.stopPos.x + 30,
+    playerZ: dtLayout.stopPos.z,
+    stopX: dtLayout.stopPos.x,
+    stopZ: dtLayout.stopPos.z,
+    inVehicle: true,
+    vehicleSpeedMs: 25,
+    elapsedSec: 0.5,
+    durationSec: 4,
+    graceRemainingSec: 1.8,
+    gracePeriodSec: 1.8,
+    dt: 0.05,
+  });
+  assert.equal(fastFleeRes.abandoned, true, 'Fleeing far from checkpoint must trigger immediate abandonment');
+
+  mgr.dispose();
+  policeEncounters.dispose();
+  disposePoliceEncounterSharedResources();
+  world.dispose();
+});
+
+test('Phase 2G-3E: Patrol Response reuses authoritative PoliceSystem units, displays no duplicate fixed blips, and completes with dispatch bonus on wanted clear', () => {
+  const tex = createMockTextures();
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, tex);
+  const police = new PoliceSystem(tex.contactShadowMap);
+
+  let eventRewardTotal = 0;
+  let eventRewardGrants = 0;
+
+  const policeEncounters = new PoliceEncounterSystem({
+    contactShadowMap: tex.contactShadowMap,
+    worldCollision: world.collision,
+    headless: true,
+    onReportInfraction: (h, m) => police.reportInfraction(h, m),
+    onSetResponseMode: (mode) => police.setDynamicResponseMode(mode),
+    onResetResponseMode: () => police.resetDynamicResponseMode(),
+  });
+
+  const mgr = new DynamicEventManager({
+    hostBridge: {
+      grantReward: (amt) => {
+        eventRewardTotal += amt;
+        eventRewardGrants += 1;
+        return true;
+      },
+      pushNotification: () => {},
+      playAudio: () => {},
+    },
+  });
+  mgr.registerCategoryHandler(DynamicEventCategory.PoliceEncounter, policeEncounters.createHandler());
+  mgr.registerEvents(POLICE_ENCOUNTERS);
+
+  const snap: DynamicEventWorldSnapshot = {
+    dt: 0.05,
+    gameState: GameState.Playing,
+    playerX: 80,
+    playerZ: 20,
+    playerHeading: 0,
+    playerHealth: 100,
+    inVehicle: true,
+    vehicleSpecId: 'veloce_gt',
+    vehicleSpeedMs: 12,
+    vehicleCondition: 100,
+    district: DistrictId.OceanDrive,
+    wantedStars: 0,
+    timeHours: 13,
+    weather: WeatherType.Clear,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+    actionJustPressed: false,
+  };
+
+  // 1. At 0 stars, patrol response must not activate
+  policeEncounters.setFramePoliceState(police.getPursuitTelemetry(), 0);
+  policeEncounters.syncWantedResponse(mgr, snap);
+  mgr.update(snap);
+  assert.equal(mgr.getActiveEvent(), null);
+
+  // 2. Trigger 1-star infraction -> PoliceSystem spawns its normal 1 patrol unit
+  police.reportInfraction(18, 1);
+  assert.equal(police.wanted.stars, 1);
+  const pRes1 = police.update({
+    dt: 0.05,
+    playerX: snap.playerX,
+    playerZ: snap.playerZ,
+    playerHeading: 0,
+    playerSpeed: 12,
+    nightFactor: 0,
+    colliders: layout.colliders,
+    worldCollision: world.collision,
+  });
+  const unitsBeforeEvent = police.getActiveUnitCount();
+  assert.equal(unitsBeforeEvent, 1, 'PoliceSystem should deploy 1 cruiser for 1 star');
+
+  snap.wantedStars = police.wanted.stars;
+  policeEncounters.setFramePoliceState(police.getPursuitTelemetry(), pRes1.escapedStars);
+  policeEncounters.syncWantedResponse(mgr, snap);
+  mgr.update(snap);
+
+  const active = mgr.getActiveEvent();
+  assert.ok(active, 'Patrol response should activate automatically when 1-2 stars & police units active');
+  assert.equal(active.id, 'police_patrol_ocean');
+  assert.equal(police.getActiveUnitCount(), unitsBeforeEvent, 'Must reuse existing units, never spawn duplicates');
+  assert.equal(policeEncounters.getVehicleFootprints().length, 0, 'Patrol response must not create extra checkpoint vehicles');
+  assert.equal(police.getResponseMode(), 'standard', 'Patrol response keeps standard response mode');
+
+  // Minimap blips for patrol_response must be empty so real PoliceSystem red blips remain authoritative
+  assert.equal(policeEncounters.getMinimapBlipsForEvent(active).length, 0);
+  assert.equal(police.getActiveBlips().length, 1);
+
+  const hud = policeEncounters.enrichHudSummary(mgr.getActiveHudSummary());
+  assert.equal(hud?.policeEncounter?.style, 'patrol_response');
+  assert.equal(hud?.policeEncounter?.stage, 'patrol_response');
+  assert.equal(hud?.policeEncounter?.wantedStars, 1);
+  assert.equal(hud?.policeEncounter?.activePoliceUnits, 1);
+
+  // 3. Evade police far away until PoliceSystem clears wanted stars via stepWantedCooldown
+  let escapedStarsFromPolice = 0;
+  for (let i = 0; i < 450; i++) {
+    // Move player to opposite corner so cruisers cannot maintain line-of-sight (< 48m)
+    const pRes = police.update({
+      dt: 0.05,
+      playerX: -120,
+      playerZ: -120,
+      playerHeading: 0,
+      playerSpeed: 28,
+      nightFactor: 0,
+      colliders: layout.colliders,
+      worldCollision: world.collision,
+    });
+    if (pRes.escapedStars > 0) {
+      escapedStarsFromPolice = pRes.escapedStars;
+    }
+    snap.playerX = -120;
+    snap.playerZ = -120;
+    snap.wantedStars = police.wanted.stars;
+    policeEncounters.setFramePoliceState(police.getPursuitTelemetry(), pRes.escapedStars);
+    policeEncounters.syncWantedResponse(mgr, snap);
+    mgr.update(snap);
+    if (mgr.getActiveEvent() === null) break;
+  }
+
+  assert.equal(escapedStarsFromPolice, 1, 'Authoritative PoliceSystem should report 1 escaped star');
+  assert.equal(police.wanted.stars, 0);
+  assert.equal(mgr.getActiveEvent(), null);
+  assert.equal(eventRewardTotal, POLICE_ENCOUNTER_REWARDS.patrol_response);
+  assert.equal(eventRewardGrants, 1);
+  assert.equal(police.getResponseMode(), 'standard');
+
+  mgr.dispose();
+  policeEncounters.dispose();
+  police.dispose();
+  world.dispose();
+});
+
+test('Phase 2G-3E: High-Intensity Pursuit upgrades patrol response in-place, activates bounded PoliceSystem high_intensity mode without teleportation, and resets cleanly on exit', () => {
+  const tex = createMockTextures();
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, tex);
+  const police = new PoliceSystem(tex.contactShadowMap);
+
+  let eventRewardTotal = 0;
+  let eventRewardGrants = 0;
+
+  const policeEncounters = new PoliceEncounterSystem({
+    contactShadowMap: tex.contactShadowMap,
+    worldCollision: world.collision,
+    headless: true,
+    onReportInfraction: (h, m) => police.reportInfraction(h, m),
+    onSetResponseMode: (mode) => police.setDynamicResponseMode(mode),
+    onResetResponseMode: () => police.resetDynamicResponseMode(),
+  });
+
+  const mgr = new DynamicEventManager({
+    hostBridge: {
+      grantReward: (amt) => {
+        eventRewardTotal += amt;
+        eventRewardGrants += 1;
+        return true;
+      },
+      pushNotification: () => {},
+      playAudio: () => {},
+    },
+  });
+  mgr.registerCategoryHandler(DynamicEventCategory.PoliceEncounter, policeEncounters.createHandler());
+  mgr.registerEvents(POLICE_ENCOUNTERS);
+
+  const snap: DynamicEventWorldSnapshot = {
+    dt: 0.05,
+    gameState: GameState.Playing,
+    playerX: 40,
+    playerZ: -10,
+    playerHeading: 0,
+    playerHealth: 100,
+    inVehicle: true,
+    vehicleSpecId: 'veloce_gt',
+    vehicleSpeedMs: 18,
+    vehicleCondition: 100,
+    district: DistrictId.Downtown,
+    wantedStars: 0,
+    timeHours: 22,
+    weather: WeatherType.Clear,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+    actionJustPressed: false,
+  };
+
+  // Start at 2 stars -> patrol_response activates
+  police.reportInfraction(36, 2);
+  police.update({
+    dt: 0.05,
+    playerX: snap.playerX,
+    playerZ: snap.playerZ,
+    playerHeading: 0,
+    playerSpeed: 18,
+    nightFactor: 1,
+    colliders: layout.colliders,
+    worldCollision: world.collision,
+  });
+  snap.wantedStars = police.wanted.stars;
+  policeEncounters.setFramePoliceState(police.getPursuitTelemetry(), 0);
+  policeEncounters.syncWantedResponse(mgr, snap);
+  mgr.update(snap);
+  assert.equal(mgr.getActiveEvent()?.id, 'police_patrol_downtown');
+  assert.equal(police.getResponseMode(), 'standard');
+
+  // Escalate to 3 stars while driving -> upgrades active patrol_response in-place without duplicate events
+  police.reportInfraction(25, 3);
+  police.update({
+    dt: 0.05,
+    playerX: snap.playerX,
+    playerZ: snap.playerZ,
+    playerHeading: 0,
+    playerSpeed: 20,
+    nightFactor: 1,
+    colliders: layout.colliders,
+    worldCollision: world.collision,
+  });
+  assert.equal(police.getActiveUnitCount(), 3, 'Standard 3-star response uses 3 units before high-intensity');
+
+  snap.wantedStars = police.wanted.stars;
+  policeEncounters.setFramePoliceState(police.getPursuitTelemetry(), 0);
+  policeEncounters.syncWantedResponse(mgr, snap);
+  mgr.update(snap);
+
+  assert.equal(mgr.getActiveEvent()?.id, 'police_patrol_downtown', 'Must upgrade in-place, never spawn duplicate event');
+  assert.equal(police.getResponseMode(), 'high_intensity', 'Temporary high_intensity mode must activate');
+
+  const hud = policeEncounters.enrichHudSummary(mgr.getActiveHudSummary());
+  assert.equal(hud?.policeEncounter?.stage, 'high_intensity');
+  assert.equal(hud?.policeEncounter?.upgradedToPursuit, true);
+
+  // Step PoliceSystem in high_intensity mode -> uses +1 bounded unit (4 <= maxUnitCount=4) and never teleports
+  police.update({
+    dt: 0.05,
+    playerX: snap.playerX,
+    playerZ: snap.playerZ,
+    playerHeading: 0,
+    playerSpeed: 20,
+    nightFactor: 1,
+    colliders: layout.colliders,
+    worldCollision: world.collision,
+  });
+  assert.equal(police.getActiveUnitCount(), 4, 'High-intensity adds +1 unit within existing pool');
+  assert.ok(police.getActiveUnitCount() <= police.getMaxUnitCount());
+
+  const prevBlips = police.getActiveBlips();
+  for (let step = 0; step < 25; step++) {
+    police.update({
+      dt: 0.05,
+      playerX: snap.playerX,
+      playerZ: snap.playerZ - step * 0.6,
+      playerHeading: 0,
+      playerSpeed: 12,
+      nightFactor: 1,
+      colliders: layout.colliders,
+      worldCollision: world.collision,
+    });
+    const nextBlips = police.getActiveBlips();
+    assert.equal(nextBlips.length, prevBlips.length);
+    for (let i = 0; i < nextBlips.length; i++) {
+      assert.ok(Number.isFinite(nextBlips[i].x) && Number.isFinite(nextBlips[i].z));
+      const frameMove = Math.hypot(nextBlips[i].x - prevBlips[i].x, nextBlips[i].z - prevBlips[i].z);
+      assert.ok(frameMove < 4.5, `Cruiser ${i} teleported ${frameMove.toFixed(2)}m in one 50ms step`);
+      prevBlips[i] = nextBlips[i];
+    }
+  }
+
+  // Clear wanted via authoritative escape -> grants full pursuit total ($125 + $75 = $200) once & resets response mode
+  police.clearWanted();
+  snap.wantedStars = 0;
+  policeEncounters.setFramePoliceState(police.getPursuitTelemetry(), 3);
+  policeEncounters.syncWantedResponse(mgr, snap);
+  mgr.update(snap);
+
+  assert.equal(mgr.getActiveEvent(), null);
+  assert.equal(police.getResponseMode(), 'standard', 'Response mode must reset immediately after completion');
+  assert.equal(
+    eventRewardTotal,
+    POLICE_ENCOUNTER_REWARDS.patrol_response + POLICE_PATROL_TO_PURSUIT_UPGRADE_BONUS,
+  );
+  assert.equal(eventRewardTotal, POLICE_ENCOUNTER_REWARDS.pursuit);
+  assert.equal(eventRewardGrants, 1);
+
+  // Direct 4-star pursuit cancellation resets response mode and pays $0
+  police.reportInfraction(85, 4);
+  police.update({
+    dt: 0.05,
+    playerX: -80,
+    playerZ: 70,
+    playerHeading: 0,
+    playerSpeed: 22,
+    nightFactor: 1,
+    colliders: layout.colliders,
+    worldCollision: world.collision,
+  });
+  snap.district = DistrictId.Harbour;
+  snap.playerX = -80;
+  snap.playerZ = 70;
+  snap.wantedStars = police.wanted.stars;
+  policeEncounters.setFramePoliceState(police.getPursuitTelemetry(), 0);
+  policeEncounters.syncWantedResponse(mgr, snap);
+  mgr.update(snap);
+
+  assert.equal(mgr.getActiveEvent()?.id, 'police_pursuit_harbour');
+  assert.equal(police.getResponseMode(), 'high_intensity');
+
+  const starsBeforeCancel = police.wanted.stars;
+  assert.ok(starsBeforeCancel >= 4);
+  mgr.cancelActiveEvents(true);
+  assert.equal(mgr.getActiveEvent(), null);
+  assert.equal(police.getResponseMode(), 'standard', 'Cancellation must reset response mode');
+  assert.equal(police.wanted.stars, starsBeforeCancel, 'Event cleanup must NEVER call clearWanted() unexpectedly');
+  assert.equal(eventRewardTotal, POLICE_ENCOUNTER_REWARDS.pursuit, 'Cancelled pursuit must pay $0');
+
+  mgr.dispose();
+  policeEncounters.dispose();
+  police.dispose();
+  world.dispose();
+});
+
+test('Phase 2G-3E: Pause freeze, conflict gating, new game reset, and SaveData.dynamicEvents persistence work cleanly', () => {
+  const tex = createMockTextures();
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, tex);
+  const police = new PoliceSystem(tex.contactShadowMap);
+
+  const policeEncounters = new PoliceEncounterSystem({
+    contactShadowMap: tex.contactShadowMap,
+    worldCollision: world.collision,
+    headless: true,
+    onReportInfraction: (h, m) => police.reportInfraction(h, m),
+    onSetResponseMode: (mode) => police.setDynamicResponseMode(mode),
+    onResetResponseMode: () => police.resetDynamicResponseMode(),
+  });
+  const roadIncidents = new RoadIncidentSystem({
+    contactShadowMap: tex.contactShadowMap,
+    worldCollision: world.collision,
+    headless: true,
+  });
+
+  const mgr = new DynamicEventManager({
+    hostBridge: {
+      grantReward: () => true,
+      pushNotification: () => {},
+      playAudio: () => {},
+    },
+  });
+  mgr.registerCategoryHandler(DynamicEventCategory.PoliceEncounter, policeEncounters.createHandler());
+  mgr.registerCategoryHandler(DynamicEventCategory.RoadIncident, roadIncidents.createHandler());
+  mgr.registerEvents(POLICE_ENCOUNTERS);
+  mgr.registerEvents(ROAD_INCIDENTS);
+
+  const checkDef = POLICE_ENCOUNTERS.find((e) => e.id === 'police_suspicious_coral')!;
+  const cpLayout = buildPoliceCheckpointLayout(checkDef);
+  assert.equal(mgr.makeEventAvailable(checkDef.id), true);
+
+  const snap: DynamicEventWorldSnapshot = {
+    dt: 0.05,
+    gameState: GameState.Playing,
+    playerX: cpLayout.stopPos.x,
+    playerZ: cpLayout.stopPos.z,
+    playerHeading: 0,
+    playerHealth: 100,
+    inVehicle: true,
+    vehicleSpecId: 'veloce_gt',
+    vehicleSpeedMs: 0,
+    vehicleCondition: 100,
+    district: checkDef.district,
+    wantedStars: 0,
+    timeHours: 10,
+    weather: WeatherType.Clear,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+    actionJustPressed: true,
+  };
+  mgr.update(snap);
+  snap.actionJustPressed = false;
+  assert.equal(mgr.getEventInstance(checkDef.id)?.state, DynamicEventState.Active);
+
+  // 1. Pause freezes inspection progress completely
+  mgr.update(snap);
+  const progressBeforePause = mgr.getActiveEvent()!.progress;
+  assert.ok(progressBeforePause > 0);
+  snap.gameState = GameState.Paused;
+  for (let i = 0; i < 20; i++) mgr.update(snap);
+  assert.equal(mgr.getActiveEvent()!.progress, progressBeforePause, 'Pause must freeze police encounter progression');
+
+  // 2. Resume and finish inspection
+  snap.gameState = GameState.Playing;
+  for (let i = 0; i < 120; i++) {
+    mgr.update(snap);
+    if (mgr.getActiveEvent() === null) break;
+  }
+  assert.equal(mgr.getEventInstance(checkDef.id)?.completionCount, 1);
+
+  // 3. Active Road Incident must NOT be replaced when wanted stars rise
+  const incDef = ROAD_INCIDENTS[0];
+  assert.equal(mgr.makeEventAvailable(incDef.id), true);
+  assert.equal(mgr.activateEvent(incDef.id, snap), true);
+  police.reportInfraction(60, 3);
+  police.update({
+    dt: 0.05,
+    playerX: incDef.position.x,
+    playerZ: incDef.position.z,
+    playerHeading: 0,
+    playerSpeed: 10,
+    nightFactor: 0,
+    colliders: layout.colliders,
+    worldCollision: world.collision,
+  });
+  snap.wantedStars = 3;
+  policeEncounters.setFramePoliceState(police.getPursuitTelemetry(), 0);
+  policeEncounters.syncWantedResponse(mgr, snap);
+  assert.equal(
+    mgr.getActiveEvent()?.id,
+    incDef.id,
+    'Police dispatch must never replace an unrelated active dynamic event',
+  );
+  assert.equal(police.getResponseMode(), 'standard');
+
+  // 4. SaveData.dynamicEvents round-trip & legacy save compatibility
+  const exported = mgr.exportPersistence();
+  const baseSave = createDefaultSaveData();
+  baseSave.dynamicEvents = exported;
+  const sanitized = sanitizeSaveData(baseSave);
+  assert.ok(sanitized, 'Sanitized save with dynamicEvents should be non-null');
+  assert.equal(sanitized.dynamicEvents.records[checkDef.id]?.completions, 1);
+  assert.equal(sanitized.dynamicEvents.totalCompleted, 1);
+
+  const legacySave = sanitizeSaveData({ money: 1500, completedMissionIds: [] });
+  assert.ok(legacySave, 'Legacy save without dynamicEvents should sanitize cleanly');
+  assert.equal(legacySave.dynamicEvents.totalCompleted, 0);
+
+  // 5. New game reset clears history and resets response mode
+  police.setDynamicResponseMode('high_intensity');
+  mgr.resetForNewGame();
+  police.resetDynamicResponseMode();
+  assert.equal(mgr.getTotalCompletedCount(), 0);
+  assert.equal(police.getResponseMode(), 'standard');
+  assert.equal(policeEncounters.getLiveCheckpointCount(), 0);
+
+  mgr.dispose();
+  roadIncidents.dispose();
+  policeEncounters.dispose();
+  police.dispose();
+  disposeRoadIncidentSharedResources();
+  disposePoliceEncounterSharedResources();
+  world.dispose();
+});
+
+test('Phase 2G-3E Regression: Free Roam / administrative reset, busted failure, and pause/resume preserve police lifecycle invariants', () => {
+  const tex = createMockTextures();
+  const layout = generateCityLayout();
+  const world = buildCityWorld(layout, tex);
+  const police = new PoliceSystem(tex.contactShadowMap);
+
+  let eventRewardTotal = 0;
+  let eventRewardGrants = 0;
+
+  const policeEncounters = new PoliceEncounterSystem({
+    contactShadowMap: tex.contactShadowMap,
+    worldCollision: world.collision,
+    headless: true,
+    onReportInfraction: (h, m) => police.reportInfraction(h, m),
+    onSetResponseMode: (mode) => police.setDynamicResponseMode(mode),
+    onResetResponseMode: () => police.resetDynamicResponseMode(),
+  });
+
+  const mgr = new DynamicEventManager({
+    hostBridge: {
+      grantReward: (amt) => {
+        eventRewardTotal += amt;
+        eventRewardGrants += 1;
+        return true;
+      },
+      pushNotification: () => {},
+      playAudio: () => {},
+    },
+  });
+  mgr.registerCategoryHandler(DynamicEventCategory.PoliceEncounter, policeEncounters.createHandler());
+  mgr.registerEvents(POLICE_ENCOUNTERS);
+
+  const snap: DynamicEventWorldSnapshot = {
+    dt: 0.05,
+    gameState: GameState.Playing,
+    playerX: 90,
+    playerZ: 18,
+    playerHeading: 0,
+    playerHealth: 100,
+    inVehicle: true,
+    vehicleSpecId: 'veloce_gt',
+    vehicleSpeedMs: 16,
+    vehicleCondition: 100,
+    district: DistrictId.OceanDrive,
+    wantedStars: 0,
+    timeHours: 22.5,
+    weather: WeatherType.Clear,
+    hasActiveMission: false,
+    hasActiveStreetActivity: false,
+    actionJustPressed: false,
+  };
+
+  // 1. Activate a genuine 4-star high-intensity pursuit in Ocean Drive
+  police.reportInfraction(70, 4);
+  police.update({
+    dt: 0.05,
+    playerX: snap.playerX,
+    playerZ: snap.playerZ,
+    playerHeading: 0,
+    playerSpeed: 16,
+    nightFactor: 1,
+    colliders: layout.colliders,
+    worldCollision: world.collision,
+  });
+  snap.wantedStars = police.wanted.stars;
+  policeEncounters.setFramePoliceState(police.getPursuitTelemetry(), 0);
+  policeEncounters.syncWantedResponse(mgr, snap);
+  mgr.update(snap);
+
+  assert.equal(mgr.getActiveEvent()?.id, 'police_pursuit_ocean');
+  assert.equal(police.getResponseMode(), 'high_intensity');
+
+  // 2. Ordinary Pause -> Resume MUST NOT reset wanted stars, responseMode, or terminate the pursuit
+  const starsBeforePause = police.wanted.stars;
+  snap.gameState = GameState.Paused;
+  for (let i = 0; i < 10; i++) {
+    policeEncounters.syncWantedResponse(mgr, snap);
+    mgr.update(snap);
+  }
+  assert.equal(police.wanted.stars, starsBeforePause, 'Pause must preserve wanted stars');
+  assert.equal(police.getResponseMode(), 'high_intensity', 'Pause must preserve high_intensity mode');
+  assert.equal(mgr.getActiveEvent()?.id, 'police_pursuit_ocean', 'Pause must preserve active pursuit');
+
+  snap.gameState = GameState.Playing;
+  policeEncounters.setFramePoliceState(police.getPursuitTelemetry(), 0);
+  policeEncounters.syncWantedResponse(mgr, snap);
+  mgr.update(snap);
+  assert.equal(police.getResponseMode(), 'high_intensity', 'Resume must maintain active pursuit mode');
+  assert.equal(mgr.getActiveEvent()?.id, 'police_pursuit_ocean');
+
+  // 3. Administrative clearWanted() without genuine escape (escapedStarsThisFrame = 0) must NOT pay evasion reward
+  police.clearWanted();
+  snap.wantedStars = 0;
+  policeEncounters.setFramePoliceState(police.getPursuitTelemetry(), 0);
+  mgr.update(snap);
+  assert.equal(mgr.getActiveEvent(), null, 'Administrative wanted clear should end pursuit');
+  assert.equal(police.getResponseMode(), 'standard', 'Response mode must reset to standard');
+  assert.equal(eventRewardTotal, 0, 'Non-escape wanted clear must pay $0');
+  assert.equal(eventRewardGrants, 0);
+
+  // 4. Free Roam transition cleanup sequence (cancelActiveEvents(true) + resetDynamicResponseMode + clearWanted)
+  // Stage both a high-intensity pursuit (Downtown) and verify cleanup resets mode and active state immediately
+  police.reportInfraction(70, 4);
+  police.update({
+    dt: 0.05,
+    playerX: 16,
+    playerZ: -55,
+    playerHeading: 0,
+    playerSpeed: 18,
+    nightFactor: 1,
+    colliders: layout.colliders,
+    worldCollision: world.collision,
+  });
+  snap.district = DistrictId.Downtown;
+  snap.playerX = 16;
+  snap.playerZ = -55;
+  snap.wantedStars = police.wanted.stars;
+  policeEncounters.setFramePoliceState(police.getPursuitTelemetry(), 0);
+  policeEncounters.syncWantedResponse(mgr, snap);
+  mgr.update(snap);
+  assert.equal(mgr.getActiveEvent()?.id, 'police_pursuit_downtown');
+  assert.equal(police.getResponseMode(), 'high_intensity');
+
+  // Mirror GameEngine.clearActiveMissionToFreeRoam() exact cleanup sequence
+  mgr.cancelActiveEvents(true);
+  police.resetDynamicResponseMode();
+  police.clearWanted();
+  assert.equal(mgr.getActiveEvent(), null, 'Free Roam transition must cancel active pursuit');
+  assert.equal(police.getResponseMode(), 'standard', 'Free Roam transition must reset responseMode to standard');
+  assert.equal(police.wanted.stars, 0);
+  assert.equal(eventRewardTotal, 0, 'Free Roam reset must pay $0');
+
+  // 5. Busted outcome fails active pursuit with $0, increments failureCount, and resets responseMode
+  police.reportInfraction(70, 4);
+  police.update({
+    dt: 0.05,
+    playerX: -80,
+    playerZ: 70,
+    playerHeading: 0,
+    playerSpeed: 2,
+    nightFactor: 1,
+    colliders: layout.colliders,
+    worldCollision: world.collision,
+  });
+  snap.district = DistrictId.Harbour;
+  snap.playerX = -80;
+  snap.playerZ = 70;
+  snap.wantedStars = police.wanted.stars;
+  policeEncounters.setFramePoliceState(police.getPursuitTelemetry(), 0);
+  policeEncounters.syncWantedResponse(mgr, snap);
+  mgr.update(snap);
+  const harbourActive = mgr.getActiveEvent();
+  assert.equal(harbourActive?.id, 'police_pursuit_harbour');
+  assert.equal(police.getResponseMode(), 'high_intensity');
+
+  mgr.failEvent(harbourActive!.id, 'objective_failed');
+  mgr.cancelActiveEvents(true);
+  police.resetDynamicResponseMode();
+  police.clearWanted();
+  assert.equal(mgr.getActiveEvent(), null);
+  assert.equal(mgr.getEventInstance('police_pursuit_harbour')?.failureCount, 1);
+  assert.equal(police.getResponseMode(), 'standard');
+  assert.equal(eventRewardTotal, 0, 'Busted pursuit must pay $0');
+
+  mgr.dispose();
+  policeEncounters.dispose();
+  police.dispose();
+  disposePoliceEncounterSharedResources();
+  world.dispose();
+});
+
+
 
 
 

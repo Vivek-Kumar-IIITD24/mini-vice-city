@@ -52,7 +52,14 @@ export type DynamicEventAudioCue =
   | 'assistance_accept'
   | 'assistance_pickup'
   | 'assistance_deliver'
-  | 'assistance_escort_start';
+  | 'assistance_escort_start'
+  | 'police_checkpoint_discover'
+  | 'police_checkpoint_accept'
+  | 'police_checkpoint_clear'
+  | 'police_checkpoint_refused'
+  | 'police_dispatch'
+  | 'police_pursuit_escalate'
+  | 'police_evaded';
 
 export interface DynamicEventRewardConfig {
   readonly money: number;
@@ -126,10 +133,27 @@ export interface CivilianAssistanceCategoryConfig {
   readonly escortColor?: number;
 }
 
+export type PoliceEncounterStyle =
+  | 'suspicious_activity'
+  | 'patrol_response'
+  | 'pursuit';
+
 export interface PoliceEncounterCategoryConfig {
   readonly kind: DynamicEventCategory.PoliceEncounter;
-  readonly encounterStyle: 'suspicious_activity' | 'patrol_response' | 'pursuit';
+  readonly encounterStyle: PoliceEncounterStyle;
   readonly triggerWantedStars?: number;
+  readonly maxWantedStars?: number;
+  readonly roadAxis?: 'ns' | 'ew';
+  readonly shoulderSign?: 1 | -1;
+  readonly cruiserHeading?: number;
+  readonly stopOffset?: Vec2;
+  readonly interactionDistance?: number;
+  readonly acceptMaxSpeedMs?: number;
+  readonly inspectionDurationSec?: number;
+  readonly gracePeriodSec?: number;
+  readonly refusalHeatDelta?: number;
+  readonly refusalMinStars?: number;
+  readonly checkpointLabel?: string;
 }
 
 export type DynamicEventCategoryConfig =
@@ -287,7 +311,8 @@ export type DynamicEventMarkerRole =
   | 'assistance_pickup'
   | 'assistance_dropoff'
   | 'assistance_escort_veh'
-  | 'assistance_escort_dest';
+  | 'assistance_escort_dest'
+  | 'police_checkpoint';
 
 export interface DynamicEventMinimapMarker {
   readonly eventId: string;
@@ -324,6 +349,21 @@ export interface CivilianAssistanceHudMeta {
   readonly accompaniedRatio: number;
 }
 
+export interface PoliceEncounterHudMeta {
+  readonly style: PoliceEncounterStyle;
+  readonly stage: 'inspecting' | 'patrol_response' | 'high_intensity';
+  readonly wantedStars: number;
+  readonly activePoliceUnits: number;
+  readonly maxPoliceUnits: number;
+  readonly escaping: boolean;
+  readonly escapeRatio: number;
+  readonly inspectionProgress01: number | null;
+  readonly inspectionRemainingSec: number | null;
+  readonly graceRemainingSec: number | null;
+  readonly checkpointLabel: string | null;
+  readonly upgradedToPursuit: boolean;
+}
+
 /**
  * Clean HUD summary projection exposed for active-event UI integration.
  */
@@ -338,6 +378,7 @@ export interface DynamicEventHudSummary {
   readonly remainingSec: number | null;
   readonly streetRace?: StreetRaceHudMeta;
   readonly civilianAssistance?: CivilianAssistanceHudMeta;
+  readonly policeEncounter?: PoliceEncounterHudMeta;
 }
 
 export type DynamicEventPositionValidator = (

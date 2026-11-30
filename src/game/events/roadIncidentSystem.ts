@@ -19,6 +19,7 @@ import {
 } from './eventTypes';
 import { doesPointOverlapStreetRace } from './streetRaceData';
 import { doesCivilianAssistanceOverlapPoint } from './civilianAssistanceData';
+import { doesPointOverlapPoliceCheckpoint } from './policeEncounterData';
 import {
   RoadIncidentSceneLayout,
   buildRoadIncidentSceneLayout,
@@ -97,6 +98,17 @@ export class RoadIncidentSystem {
           } else if (other.definition.category === DynamicEventCategory.CivilianAssistance) {
             if (
               doesCivilianAssistanceOverlapPoint(
+                other.definition,
+                def.position.x,
+                def.position.z,
+                24,
+              )
+            ) {
+              return false;
+            }
+          } else if (other.definition.category === DynamicEventCategory.PoliceEncounter) {
+            if (
+              doesPointOverlapPoliceCheckpoint(
                 other.definition,
                 def.position.x,
                 def.position.z,

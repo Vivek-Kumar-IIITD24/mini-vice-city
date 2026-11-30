@@ -35,6 +35,7 @@ import {
   DynamicEventWorldSnapshot,
 } from './eventTypes';
 import { doesPointOverlapStreetRace } from './streetRaceData';
+import { doesPointOverlapPoliceCheckpoint } from './policeEncounterData';
 import {
   CIVILIAN_DELIVERY_DROPOFF_RADIUS_M,
   CIVILIAN_ESCORT_ARRIVAL_RADIUS_M,
@@ -204,6 +205,17 @@ export class CivilianAssistanceSystem {
                 other.definition.position.x,
                 other.definition.position.z,
                 26,
+              )
+            ) {
+              return false;
+            }
+          } else if (other.definition.category === DynamicEventCategory.PoliceEncounter) {
+            if (
+              doesPointOverlapPoliceCheckpoint(
+                other.definition,
+                def.position.x,
+                def.position.z,
+                24,
               )
             ) {
               return false;

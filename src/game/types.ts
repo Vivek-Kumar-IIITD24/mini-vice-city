@@ -209,7 +209,8 @@ export interface MinimapBlip {
     | 'assistance_pickup'
     | 'assistance_dropoff'
     | 'assistance_escort_veh'
-    | 'assistance_escort_dest';
+    | 'assistance_escort_dest'
+    | 'police_checkpoint';
 }
 
 export interface ActiveDynamicEventHud {
@@ -241,6 +242,20 @@ export interface ActiveDynamicEventHud {
     escortWaypointIndex: number;
     escortWaypointTotal: number;
     accompaniedRatio: number;
+  };
+  policeEncounter?: {
+    style: 'suspicious_activity' | 'patrol_response' | 'pursuit';
+    stage: 'inspecting' | 'patrol_response' | 'high_intensity';
+    wantedStars: number;
+    activePoliceUnits: number;
+    maxPoliceUnits: number;
+    escaping: boolean;
+    escapeRatio: number;
+    inspectionProgress01: number | null;
+    inspectionRemainingSec: number | null;
+    graceRemainingSec: number | null;
+    checkpointLabel: string | null;
+    upgradedToPursuit: boolean;
   };
 }
 

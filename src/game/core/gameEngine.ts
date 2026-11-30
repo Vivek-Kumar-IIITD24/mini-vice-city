@@ -106,12 +106,15 @@ import {
   DynamicEventManager,
   DynamicEventState,
   DynamicEventWorldSnapshot,
+  POLICE_ENCOUNTERS,
+  PoliceEncounterSystem,
   ROAD_INCIDENTS,
   RoadIncidentSystem,
   STREET_RACES,
   StreetRaceSystem,
   createExpressParcelGroup,
   disposeCivilianAssistanceSharedResources,
+  disposePoliceEncounterSharedResources,
   disposeRoadIncidentSharedResources,
   disposeStreetRaceSharedResources,
 } from '../events';
@@ -175,12 +178,35 @@ export interface ViceRenderDebugSnapshot {
   pmrem: ReturnType<DynamicEnvironmentSystem['getStats']>;
   post: ReturnType<CinematicPostPipeline['getDiagnostics']>;
   fps: number;
-  playerPos: { x: number; z: number; heading: number; inVehicle: boolean };
+  money: number;
+  activeMissionId: string | null;
+  playerPos: { x: number; z: number; heading: number; inVehicle: boolean; speedMs: number };
+  vehicles: Array<{
+    id: string;
+    specId: string;
+    x: number;
+    z: number;
+    heading: number;
+    speedMs: number;
+  }>;
   dynamicEvents: {
     markers: ReturnType<DynamicEventManager['getMinimapMarkers']>;
     active: ReturnType<DynamicEventManager['getActiveEvent']>;
     totalCompleted: number;
+    totalFailed: number;
+    policeRecords: Record<
+      string,
+      {
+        state: DynamicEventState;
+        completions: number;
+        failures: number;
+        lastOutcome: string | null;
+      }
+    >;
   };
+  police: ReturnType<PoliceSystem['getPursuitTelemetry']>;
+  policeBlips: MinimapBlip[];
+  policeEncounters: ReturnType<PoliceEncounterSystem['getDebugState']>;
 }
 
 declare global {
@@ -189,6 +215,8 @@ declare global {
       getSnapshot: () => ViceRenderDebugSnapshot;
       dispatchDynamicEvent: (eventId: string) => boolean;
       placePlayerForDebug: (x: number, z: number, heading?: number) => void;
+      reportInfractionForDebug: (heatDelta: number, minStars?: number) => number;
+      setTimePresetForDebug: (preset: TimePreset) => void;
     };
   }
 }
@@ -218,6 +246,7 @@ export class GameEngine {
   private readonly roadIncidents: RoadIncidentSystem;
   private readonly streetRaces: StreetRaceSystem;
   private readonly civilianAssistance: CivilianAssistanceSystem;
+  private readonly policeEncounters: PoliceEncounterSystem;
   private readonly dynamicEvents: DynamicEventManager;
   private readonly dynamicEventSnapshot: DynamicEventWorldSnapshot;
   private readonly input: InputManager;
@@ -445,6 +474,23 @@ export class GameEngine {
     });
     this.scene.add(this.civilianAssistance.root);
 
+    this.policeEncounters = new PoliceEncounterSystem({
+      contactShadowMap: this.textures.contactShadowMap,
+      worldCollision: this.world.collision,
+      onReportInfraction: (heatDelta, minStars) =>
+        this.police.reportInfraction(heatDelta, minStars),
+      onSetResponseMode: (mode) => {
+        this.police.setDynamicResponseMode(mode);
+      },
+      onResetResponseMode: () => {
+        this.police.resetDynamicResponseMode();
+      },
+      onEncounterBurst: (x, y, z, colorHex) => {
+        this.markers.spawnBurst(x, y, z, 20, colorHex, 7.0);
+      },
+    });
+    this.scene.add(this.policeEncounters.root);
+
     this.dynamicEventSnapshot = {
       dt: 0,
       gameState: GameState.Title,
@@ -506,9 +552,14 @@ export class GameEngine {
       DynamicEventCategory.CivilianAssistance,
       this.civilianAssistance.createHandler(),
     );
+    this.dynamicEvents.registerCategoryHandler(
+      DynamicEventCategory.PoliceEncounter,
+      this.policeEncounters.createHandler(),
+    );
     this.dynamicEvents.registerEvents(ROAD_INCIDENTS);
     this.dynamicEvents.registerEvents(STREET_RACES);
     this.dynamicEvents.registerEvents(CIVILIAN_ASSISTANCE_EVENTS);
+    this.dynamicEvents.registerEvents(POLICE_ENCOUNTERS);
     this.dynamicEvents.loadPersistence(this.saveData.dynamicEvents);
 
     // Mission state
@@ -562,6 +613,14 @@ export class GameEngine {
           this.cameraRig.snapToGameplay(x, evaluateWorldGroundY(x, z), z, heading);
           this.emitHudSnapshot();
         },
+        reportInfractionForDebug: (heatDelta: number, minStars = 0) => {
+          const stars = this.police.reportInfraction(heatDelta, minStars);
+          this.emitHudSnapshot();
+          return stars;
+        },
+        setTimePresetForDebug: (preset: TimePreset) => {
+          this.updateSettings({ timePreset: preset });
+        },
       };
     }
 
@@ -585,17 +644,60 @@ export class GameEngine {
       pmrem: this.envReflections.getStats(),
       post: this.postPipeline.getDiagnostics(),
       fps: Math.round(this.fpsSmooth),
+      money: this.saveData.money,
+      activeMissionId: this.missionProgress.missionId,
       playerPos: {
         x: this.activeVehicle ? this.activeVehicle.body.x : this.player.x,
         z: this.activeVehicle ? this.activeVehicle.body.z : this.player.z,
         heading: this.activeVehicle ? this.activeVehicle.body.heading : this.player.heading,
         inVehicle: this.activeVehicle !== null,
+        speedMs: this.activeVehicle
+          ? Math.hypot(this.activeVehicle.body.vx, this.activeVehicle.body.vz)
+          : 0,
       },
-      dynamicEvents: {
-        markers: this.dynamicEvents.getMinimapMarkers(),
-        active: this.dynamicEvents.getActiveEvent(),
-        totalCompleted: this.dynamicEvents.getTotalCompletedCount(),
-      },
+      vehicles: this.vehicles.map((v) => ({
+        id: v.instanceId,
+        specId: v.spec.id,
+        x: v.body.x,
+        z: v.body.z,
+        heading: v.body.heading,
+        speedMs: Math.hypot(v.body.vx, v.body.vz),
+      })),
+      dynamicEvents: (() => {
+        const all = this.dynamicEvents.getAllInstances();
+        let totalFailed = 0;
+        const policeRecords: Record<
+          string,
+          {
+            state: DynamicEventState;
+            completions: number;
+            failures: number;
+            lastOutcome: string | null;
+          }
+        > = {};
+        for (let i = 0; i < all.length; i++) {
+          const inst = all[i];
+          totalFailed += inst.failureCount;
+          if (inst.definition.category === DynamicEventCategory.PoliceEncounter) {
+            policeRecords[inst.id] = {
+              state: inst.state,
+              completions: inst.completionCount,
+              failures: inst.failureCount,
+              lastOutcome: inst.lastOutcome,
+            };
+          }
+        }
+        return {
+          markers: this.dynamicEvents.getMinimapMarkers(),
+          active: this.dynamicEvents.getActiveEvent(),
+          totalCompleted: this.dynamicEvents.getTotalCompletedCount(),
+          totalFailed,
+          policeRecords,
+        };
+      })(),
+      police: this.police.getPursuitTelemetry(),
+      policeBlips: this.police.getActiveBlips(),
+      policeEncounters: this.policeEncounters.getDebugState(),
     };
   }
 
@@ -725,6 +827,10 @@ export class GameEngine {
     for (let i = 0; i < assistanceFps.length; i++) {
       out.push(assistanceFps[i]);
     }
+    const policeCheckFps = this.policeEncounters.getVehicleFootprints();
+    for (let i = 0; i < policeCheckFps.length; i++) {
+      out.push(policeCheckFps[i]);
+    }
     return out;
   }
 
@@ -748,6 +854,7 @@ export class GameEngine {
     this.collectibles.syncCollectedIds(this.saveData.collectedCollectibleIds, true);
     this.streetActivities.cancelActiveActivities(true);
     this.dynamicEvents.resetForNewGame();
+    this.police.resetDynamicResponseMode();
     this.saveData.dynamicEvents = this.dynamicEvents.exportPersistence();
     this.resetWorldPositionsForMission('the_first_ride', true);
     this.persistNow();
@@ -761,6 +868,7 @@ export class GameEngine {
     this.collectibles.syncCollectedIds(this.saveData.collectedCollectibleIds, true);
     this.streetActivities.cancelActiveActivities(true);
     this.dynamicEvents.cancelActiveEvents(true);
+    this.police.resetDynamicResponseMode();
     this.dynamicEvents.loadPersistence(this.saveData.dynamicEvents);
     const activeId = this.saveData.activeMissionId ?? 'the_first_ride';
     this.resetWorldPositionsForMission(activeId, false);
@@ -790,6 +898,7 @@ export class GameEngine {
     this.sound.playUiClick();
     this.streetActivities.cancelActiveActivities(true);
     this.dynamicEvents.cancelActiveEvents(true);
+    this.police.resetDynamicResponseMode();
     this.persistNow();
     this.police.clearWanted();
     this.gameOverSummary = null;
@@ -802,7 +911,8 @@ export class GameEngine {
     const def = getMissionById(missionId);
     if (!def) return;
     this.streetActivities.cancelActiveActivities(true);
-    this.dynamicEvents.cancelActiveEvents(false);
+    this.dynamicEvents.cancelActiveEvents(true);
+    this.police.resetDynamicResponseMode();
     this.saveData.activeMissionId = def.id;
     this.saveData.activeCheckpointIndex = 0;
     this.gameOverSummary = null;
@@ -822,6 +932,9 @@ export class GameEngine {
 
   public clearActiveMissionToFreeRoam(): void {
     this.sound.playUiClick();
+    this.streetActivities.cancelActiveActivities(true);
+    this.dynamicEvents.cancelActiveEvents(true);
+    this.police.resetDynamicResponseMode();
     this.missionProgress = createMissionProgress(null, this.activeVehicle !== null, 0);
     this.saveData.activeMissionId = null;
     this.saveData.activeCheckpointIndex = 0;
@@ -1058,6 +1171,7 @@ export class GameEngine {
   }
 
   private resetWorldPositionsForMission(missionId: string, fullReset: boolean): void {
+    this.police.resetDynamicResponseMode();
     this.police.clearWanted();
     this.player.health = this.player.maxHealth;
     this.gameOverSummary = null;
@@ -1930,12 +2044,18 @@ export class GameEngine {
     evSnap.actionJustPressed = eventActionPressed;
     this.streetRaces.setFrameEnvironment(updatedFootprints, this.timeWeather.rainAmount);
     this.civilianAssistance.setFrameEnvironment(updatedFootprints, this.timeWeather.rainAmount);
+    this.policeEncounters.setFramePoliceState(
+      this.police.getPursuitTelemetry(),
+      policeRes.escapedStars,
+    );
+    this.policeEncounters.syncWantedResponse(this.dynamicEvents, evSnap);
     this.dynamicEvents.update(evSnap);
     this.roadIncidents.updateVisuals(dt, nightFactor, (sx, sy, sz, critical) => {
       this.markers.spawnSmokePuff(sx, sy, sz, critical);
     });
     this.streetRaces.updateVisuals(dt, nightFactor);
     this.civilianAssistance.updateVisuals(dt, nightFactor);
+    this.policeEncounters.updateVisuals(dt, nightFactor);
 
     // Update Mission Progression & 3D World Markers
     this.updateMissionStep(dt, focusX, focusZ);
@@ -2069,6 +2189,7 @@ export class GameEngine {
       unlockedName = VEHICLE_CATALOG[def.unlockVehicleId]?.name;
     }
 
+    this.police.resetDynamicResponseMode();
     this.police.clearWanted();
     this.saveData.activeMissionId = null;
     this.saveData.activeCheckpointIndex = 0;
@@ -2094,7 +2215,12 @@ export class GameEngine {
 
   private triggerOutcome(outcome: 'busted' | 'wasted'): void {
     this.streetActivities.cancelActiveActivities(true);
+    const activeEv = this.dynamicEvents.getActiveEvent();
+    if (activeEv && activeEv.definition.category === DynamicEventCategory.PoliceEncounter) {
+      this.dynamicEvents.failEvent(activeEv.id, 'objective_failed');
+    }
     this.dynamicEvents.cancelActiveEvents(true);
+    this.police.resetDynamicResponseMode();
     this.sound.playImpact(0.95);
     const fine = Math.min(this.saveData.money, outcome === 'busted' ? 400 : 300);
     this.saveData.money = Math.max(0, this.saveData.money - fine);
@@ -2203,6 +2329,16 @@ export class GameEngine {
           continue;
         }
       }
+      if (m.category === DynamicEventCategory.PoliceEncounter) {
+        const inst = this.dynamicEvents.getEventInstance(m.eventId);
+        if (inst) {
+          const policeBlips = this.policeEncounters.getMinimapBlipsForEvent(inst);
+          for (let j = 0; j < policeBlips.length; j++) {
+            blips.push(policeBlips[j]);
+          }
+        }
+        continue;
+      }
       blips.push({
         x: m.x,
         z: m.z,
@@ -2269,7 +2405,18 @@ export class GameEngine {
         hasActiveMission,
         hasActiveStreetActivity,
       });
-      const eventPrompt = incidentPrompt ?? racePrompt ?? assistancePrompt;
+      const policePrompt = this.policeEncounters.getContextualPrompt({
+        availableInstances: this.dynamicEvents.getAllInstances(),
+        activeEvent,
+        playerX: px,
+        playerZ: pz,
+        inVehicle: this.activeVehicle !== null,
+        vehicleSpeedMs: playerSpeedMs,
+        wantedStars: this.police.wanted.stars,
+        hasActiveMission,
+        hasActiveStreetActivity,
+      });
+      const eventPrompt = incidentPrompt ?? racePrompt ?? assistancePrompt ?? policePrompt;
       if (!this.activeVehicle && this.nearbyVehicle && eventPrompt) {
         interactionPrompt = `${eventPrompt} · [F] Enter ${this.nearbyVehicle.spec.name}`;
       } else if (eventPrompt) {
@@ -2334,12 +2481,14 @@ export class GameEngine {
       activeStreetActivity: this.streetActivities.getActiveHudSnapshot(
         this.saveData.streetActivityRecords,
       ),
-      activeDynamicEvent: this.civilianAssistance.enrichHudSummary(
-        this.streetRaces.enrichHudSummary(
-          this.dynamicEvents.getActiveHudSummary(),
+      activeDynamicEvent: this.policeEncounters.enrichHudSummary(
+        this.civilianAssistance.enrichHudSummary(
+          this.streetRaces.enrichHudSummary(
+            this.dynamicEvents.getActiveHudSummary(),
+          ),
+          px,
+          pz,
         ),
-        px,
-        pz,
       ),
       activeMissionId: this.missionProgress.missionId,
       gameOverSummary: this.gameOverSummary,
@@ -2391,9 +2540,11 @@ export class GameEngine {
     this.vehicleParcelParent = null;
     this.vehicleParcelMesh = null;
     this.civilianAssistance.dispose();
+    this.policeEncounters.dispose();
     disposeRoadIncidentSharedResources();
     disposeStreetRaceSharedResources();
     disposeCivilianAssistanceSharedResources();
+    disposePoliceEncounterSharedResources();
     for (const v of this.vehicles) v.rig.dispose();
     disposeSharedVehicleResources();
     this.postPipeline.dispose();

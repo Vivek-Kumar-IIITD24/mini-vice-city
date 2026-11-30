@@ -51,6 +51,7 @@ import {
   buildStreetRaceScene,
   disposeSharedStreetRaceAssets,
 } from './streetRaceVisuals';
+import { getPoliceEncounterConfig } from './policeEncounterData';
 
 interface LiveRaceRival {
   readonly index: number;
@@ -175,6 +176,19 @@ export class StreetRaceSystem {
             }
           } else if (other.definition.category === DynamicEventCategory.CivilianAssistance) {
             if (
+              doesPointOverlapStreetRace(
+                def,
+                other.definition.position.x,
+                other.definition.position.z,
+                28,
+              )
+            ) {
+              return false;
+            }
+          } else if (other.definition.category === DynamicEventCategory.PoliceEncounter) {
+            const pCfg = getPoliceEncounterConfig(other.definition);
+            if (
+              pCfg.encounterStyle === 'suspicious_activity' &&
               doesPointOverlapStreetRace(
                 def,
                 other.definition.position.x,

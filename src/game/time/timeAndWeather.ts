@@ -355,7 +355,10 @@ export class TimeAndWeatherSystem {
   public setTimePreset(preset: TimePreset): void {
     this.timePreset = preset;
     if (preset !== TimePreset.Dynamic) {
-      this.timeHours = PRESET_HOURS[preset];
+      const hour = PRESET_HOURS[preset];
+      if (typeof hour === 'number' && Number.isFinite(hour)) {
+        this.timeHours = hour;
+      }
     }
   }
 

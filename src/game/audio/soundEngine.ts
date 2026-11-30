@@ -587,7 +587,14 @@ export class SoundEngine {
       | 'assistance_accept'
       | 'assistance_pickup'
       | 'assistance_deliver'
-      | 'assistance_escort_start',
+      | 'assistance_escort_start'
+      | 'police_checkpoint_discover'
+      | 'police_checkpoint_accept'
+      | 'police_checkpoint_clear'
+      | 'police_checkpoint_refused'
+      | 'police_dispatch'
+      | 'police_pursuit_escalate'
+      | 'police_evaded',
   ): void {
     if (!this.ctx || !this.sfxGain || this.suspended) return;
     if (cue === 'event_complete') {
@@ -753,6 +760,167 @@ export class SoundEngine {
         gain.connect(this.sfxGain);
         osc.start(t);
         osc.stop(t + 0.25);
+      });
+      return;
+    }
+
+    if (cue === 'police_checkpoint_discover') {
+      // Short subtle VCPD radio squelch double-chirp
+      const notes = [1046.5, 1318.51];
+      notes.forEach((freq, idx) => {
+        if (!this.ctx || !this.sfxGain) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sine';
+        const t = now + idx * 0.06;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.055, t + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+        osc.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.13);
+      });
+      return;
+    }
+
+    if (cue === 'police_checkpoint_accept') {
+      // Crisp calm acknowledgement chirp
+      const notes = [659.25, 880.0];
+      notes.forEach((freq, idx) => {
+        if (!this.ctx || !this.sfxGain) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'triangle';
+        const t = now + idx * 0.055;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.085, t + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.16);
+        osc.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.18);
+      });
+      return;
+    }
+
+    if (cue === 'police_checkpoint_clear') {
+      // Positive clearance chime
+      const notes = [587.33, 783.99, 1174.66];
+      notes.forEach((freq, idx) => {
+        if (!this.ctx || !this.sfxGain) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = idx === 2 ? 'sine' : 'triangle';
+        const t = now + idx * 0.058;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.095, t + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.24);
+        osc.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.26);
+      });
+      return;
+    }
+
+    if (cue === 'police_checkpoint_refused') {
+      // Alert double-tone dispatch warning (not a duplicate continuous siren)
+      const notes = [520.0, 370.0, 520.0];
+      notes.forEach((freq, idx) => {
+        if (!this.ctx || !this.sfxGain) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'lowpass';
+        filter.frequency.value = 1300;
+        const t = now + idx * 0.085;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.08, t + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.13);
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.15);
+      });
+      return;
+    }
+
+    if (cue === 'police_dispatch') {
+      // Police radio dispatch cadence (distinct from continuous siren)
+      const notes = [880.0, 1174.66, 880.0];
+      notes.forEach((freq, idx) => {
+        if (!this.ctx || !this.sfxGain) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'square';
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.value = 1150;
+        filter.Q.value = 2.4;
+        const t = now + idx * 0.065;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.075, t + 0.008);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.095);
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.11);
+      });
+      return;
+    }
+
+    if (cue === 'police_pursuit_escalate') {
+      // Urgent high-priority radio alert tone (short one-shot, never loops)
+      const notes = [740.0, 1108.73, 740.0, 1318.51];
+      notes.forEach((freq, idx) => {
+        if (!this.ctx || !this.sfxGain) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = 'sawtooth';
+        const filter = this.ctx.createBiquadFilter();
+        filter.type = 'bandpass';
+        filter.frequency.value = 1250;
+        filter.Q.value = 1.8;
+        const t = now + idx * 0.07;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.095, t + 0.009);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.12);
+        osc.connect(filter);
+        filter.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.14);
+      });
+      return;
+    }
+
+    if (cue === 'police_evaded') {
+      // Smooth all-clear stand-down cadence
+      const notes = [523.25, 659.25, 783.99, 1046.5];
+      notes.forEach((freq, idx) => {
+        if (!this.ctx || !this.sfxGain) return;
+        const osc = this.ctx.createOscillator();
+        const gain = this.ctx.createGain();
+        osc.type = idx === notes.length - 1 ? 'sine' : 'triangle';
+        const t = now + idx * 0.055;
+        osc.frequency.setValueAtTime(freq, t);
+        gain.gain.setValueAtTime(0.001, t);
+        gain.gain.linearRampToValueAtTime(0.09, t + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+        osc.connect(gain);
+        gain.connect(this.sfxGain);
+        osc.start(t);
+        osc.stop(t + 0.3);
       });
       return;
     }
