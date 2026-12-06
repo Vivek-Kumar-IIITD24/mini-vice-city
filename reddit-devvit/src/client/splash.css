@@ -1,0 +1,370 @@
+:root {
+  --bg-deep: #0b1624;
+  --surface-panel: rgba(10, 19, 32, 0.9);
+  --surface-subtle: rgba(19, 33, 52, 0.92);
+  --border-subtle: rgba(246, 205, 162, 0.22);
+  --text-primary: #f8fafc;
+  --text-secondary: #cbd5e1;
+  --text-muted: #94a3b8;
+  --accent-coral: #f97316;
+  --accent-crimson: #dc2626;
+  --accent-amber: #fbbf24;
+  --accent-teal: #2dd4bf;
+  --gold: #facc15;
+  --silver: #cbd5e1;
+  --bronze: #fb923c;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: var(--bg-deep);
+  color: var(--text-primary);
+  font-family:
+    'Inter',
+    -apple-system,
+    BlinkMacSystemFont,
+    'Segoe UI',
+    Roboto,
+    Helvetica,
+    Arial,
+    sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.splash-root {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: flex-start;
+  overflow: hidden;
+}
+
+.preview-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.scrim-overlay {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(
+    180deg,
+    rgba(9, 18, 31, 0.28) 0%,
+    rgba(9, 18, 31, 0.22) 28%,
+    rgba(9, 18, 31, 0.72) 54%,
+    rgba(9, 18, 31, 0.94) 100%
+  );
+}
+
+.briefing-shell {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 640px;
+  padding: 20px 24px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.brand-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  text-shadow: 0 2px 10px rgba(6, 12, 22, 0.78);
+}
+
+.eyebrow {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  color: var(--accent-amber);
+  text-transform: uppercase;
+}
+
+.title {
+  font-size: clamp(26px, 5vw, 40px);
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  line-height: 1.02;
+  color: var(--text-primary);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px 12px;
+}
+
+.subtitle {
+  font-size: clamp(16px, 2.8vw, 22px);
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  color: var(--accent-teal);
+}
+
+.tagline {
+  font-size: 14px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+  max-width: 52ch;
+}
+
+.challenge-panel {
+  background: var(--surface-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 14px 16px;
+}
+
+.hidden {
+  display: none !important;
+}
+
+.state-loading,
+.state-error {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.state-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.state-detail {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.retry-button {
+  align-self: flex-start;
+  margin-top: 4px;
+  padding: 8px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(251, 191, 36, 0.5);
+  background: rgba(251, 191, 36, 0.14);
+  color: var(--accent-amber);
+  font-size: 13px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.retry-button:hover {
+  background: rgba(251, 191, 36, 0.24);
+}
+
+.state-ready {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.route-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 12px 18px;
+  align-items: start;
+}
+
+.field-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  margin-bottom: 3px;
+}
+
+.route-name {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--text-primary);
+  line-height: 1.2;
+}
+
+.route-meta,
+.vehicle-meta {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 3px;
+  line-height: 1.35;
+}
+
+.vehicle-block {
+  border-left: 1px solid rgba(148, 163, 184, 0.22);
+  padding-left: 14px;
+}
+
+.vehicle-name {
+  font-size: 15px;
+  font-weight: 800;
+  color: #fca5a5;
+  line-height: 1.2;
+}
+
+.medals-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.medal-cell {
+  background: var(--surface-subtle);
+  border-radius: 8px;
+  padding: 8px 10px;
+  border-top: 2px solid transparent;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.medal-gold {
+  border-top-color: var(--gold);
+}
+
+.medal-silver {
+  border-top-color: var(--silver);
+}
+
+.medal-bronze {
+  border-top-color: var(--bronze);
+}
+
+.medal-tier {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  color: var(--text-muted);
+}
+
+.medal-time {
+  font-size: 15px;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.preview-note {
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-muted);
+}
+
+.cta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 18px;
+}
+
+.play-button {
+  appearance: none;
+  border: 0;
+  border-radius: 10px;
+  padding: 13px 26px;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: #ffffff;
+  background: linear-gradient(135deg, var(--accent-crimson) 0%, var(--accent-coral) 100%);
+  cursor: pointer;
+  min-height: 46px;
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+
+.play-button:hover {
+  filter: brightness(1.08);
+  transform: translateY(-1px);
+}
+
+.play-button:active {
+  transform: translateY(0);
+}
+
+.play-button:focus-visible,
+.retry-button:focus-visible {
+  outline: 2px solid var(--accent-amber);
+  outline-offset: 2px;
+}
+
+.controls-summary {
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+@media (max-width: 600px) {
+  .briefing-shell {
+    padding: 14px 16px 16px;
+    gap: 10px;
+  }
+
+  .tagline {
+    font-size: 13px;
+  }
+
+  .challenge-panel {
+    padding: 12px 13px;
+  }
+
+  .route-row {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+
+  .vehicle-block {
+    border-left: 0;
+    border-top: 1px solid rgba(148, 163, 184, 0.2);
+    padding-left: 0;
+    padding-top: 8px;
+  }
+
+  .medal-cell {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 7px 9px;
+  }
+
+  .play-button {
+    width: 100%;
+    text-align: center;
+  }
+
+  .controls-summary {
+    width: 100%;
+    text-align: center;
+  }
+}
+
+@media (max-height: 460px) {
+  .briefing-shell {
+    padding: 10px 16px 12px;
+    gap: 8px;
+  }
+
+  .tagline,
+  .preview-note {
+    display: none;
+  }
+
+  .challenge-panel {
+    padding: 10px 12px;
+  }
+}
